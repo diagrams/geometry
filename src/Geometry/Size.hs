@@ -72,8 +72,11 @@ import           Linear.Vector
 newtype SizeSpec v n = SizeSpec (v (Maybe n))
   deriving (Typeable, Functor, Generic)
 
+instance Eq (v (Maybe n)) => Eq (SizeSpec v n) where
+  SizeSpec a == SizeSpec b = a == b
+
 -- instance (Hashable1 v, Hashable n) => Hashable (SizeSpec v n) where
-instance (Hashable (v (Maybe n))) => Hashable (SizeSpec v n) where
+instance (Eq (v (Maybe n)), Hashable (v (Maybe n))) => Hashable (SizeSpec v n) where
   hashWithSalt s (SizeSpec sz) = s `hashWithSalt` sz
 
 type instance V (SizeSpec v n) = v

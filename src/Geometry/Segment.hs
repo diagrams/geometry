@@ -156,6 +156,13 @@ instance (Eq1 v, Eq n) => Eq (Segment v n) where
   _              == _              = False
   {-# INLINE (==) #-}
 
+instance Eq1 v => Eq1 (Segment v) where
+  liftEq eq (Linear v1)      (Linear v2)      = liftEq eq v1 v2
+  liftEq eq (Cubic a1 b1 c1) (Cubic a2 b2 c2) =
+    liftEq eq a1 a2 && liftEq eq b1 b2 && liftEq eq c1 c2
+  liftEq _  _                _                = False
+  {-# INLINE liftEq #-}
+
 instance Show1 v => Show1 (Segment v) where
   liftShowsPrec x y d seg = case seg of
     Linear v       -> showParen (d > 10) $
@@ -749,6 +756,13 @@ instance (Eq1 v, Eq n) => Eq (ClosingSegment v n) where
   _                  ==     _              = False
   {-# INLINE (==) #-}
 
+instance Eq1 v => Eq1 (ClosingSegment v) where
+  liftEq _  LinearClosing      LinearClosing      = True
+  liftEq eq (CubicClosing b1 c1) (CubicClosing b2 c2) =
+    liftEq eq b1 b2 && liftEq eq c1 c2
+  liftEq _  _                 _                    = False
+  {-# INLINE liftEq #-}
+
 instance Show1 v => Show1 (ClosingSegment v) where
   liftShowsPrec x y d = \case
     LinearClosing      -> showString "linearClosing"
@@ -848,6 +862,14 @@ data FixedSegment v n
 
 type instance V (FixedSegment v n) = v
 type instance N (FixedSegment v n) = n
+
+instance Eq1 v => Eq1 (FixedSegment v) where
+  liftEq eq (FLinear p0 p1) (FLinear q0 q1) =
+    liftEq eq p0 q0 && liftEq eq p1 q1
+  liftEq eq (FCubic p0 p1 p2 p3) (FCubic q0 q1 q2 q3) =
+    liftEq eq p0 q0 && liftEq eq p1 q1 && liftEq eq p2 q2 && liftEq eq p3 q3
+  liftEq _  _ _ = False
+  {-# INLINE liftEq #-}
 
 instance Each (FixedSegment v n) (FixedSegment v' n') (Point v n) (Point v' n') where
   each f (FLinear p0 p1)      = FLinear <$> f p0 <*> f p1

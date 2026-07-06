@@ -136,6 +136,11 @@ instance (Eq1 v, Eq n) => Eq (Transformation v n) where
   T m1 mInv1 v1  == T m2 mInv2 v2 = eqMatrix m1 m2 && eqMatrix mInv1 mInv2 && eq1 v1 v2
   {-# INLINE (==) #-}
 
+instance Eq1 v => Eq1 (Transformation v) where
+  liftEq eq (T m1 mInv1 v1) (T m2 mInv2 v2) =
+    liftEq (liftEq eq) m1 m2 && liftEq (liftEq eq) mInv1 mInv2 && liftEq eq v1 v2
+  {-# INLINE liftEq #-}
+
 instance (Show1 v, Show n) => Show (Transformation v n) where
   showsPrec p (T m mInv v) = showParen (p > 10) $
     showString "T " . showMatrix 11 m
@@ -450,7 +455,7 @@ instance (Transformable t, Ord t) => Transformable (S.Set t) where
 instance Transformable a => Transformable [a]
 instance Transformable a => Transformable (Seq a)
 instance Transformable a => Transformable (Tree a)
-instance Transformable a => Transformable (Option a)
+instance Transformable a => Transformable (Maybe a)
 instance Transformable a => Transformable (Map k a)
 instance Transformable a => Transformable (IntMap a)
 instance Transformable a => Transformable (HashMap k a)

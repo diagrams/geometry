@@ -86,6 +86,8 @@ module Geometry.Trail
     -- $fromtrail
 
   , FromTrail (..)
+  , TrailLike
+  , trailLike
   , fromSegments
   , fromVertices
   , (~~)
@@ -1129,6 +1131,17 @@ instance (Metric v, OrderedField n, Real n) => HasArcLength (Trail v n) where
 class FromTrail t where
   -- | Make a @t@ from a trail.
   fromLocTrail :: Located (Trail (V t) (N t)) -> t
+
+-- | Deprecated synonym for 'FromTrail', retained for compatibility
+--   with diagrams 1.x.
+type TrailLike = FromTrail
+{-# DEPRECATED TrailLike "Use FromTrail instead" #-}
+
+-- | Deprecated synonym for 'fromLocTrail', retained for compatibility
+--   with diagrams 1.x.
+trailLike :: FromTrail t => Located (Trail (V t) (N t)) -> t
+trailLike = fromLocTrail
+{-# DEPRECATED trailLike "Use fromLocTrail instead" #-}
 
 instance FromTrail t => FromTrail (Located t) where
   fromLocTrail t = fromLocTrail t `at` loc t

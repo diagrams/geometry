@@ -85,7 +85,7 @@ library
     DefaultSignatures DataKinds LambdaCase DeriveDataTypeable
     ConstraintKinds TypeSynonymInstances
   build-depends:
-    base                 >= 4.6    && < 4.21,
+    base                 >= 4.6    && < 4.22,
     adjunctions          >= 4.3    && < 4.5,
     array                >= 0.5    && < 0.6,
     binary               >= 0.8    && < 0.9,

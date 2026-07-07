@@ -33,6 +33,7 @@ library
     Geometry.ThreeD.Camera
     Geometry.ThreeD.Combinators
     Geometry.ThreeD.Deform
+    Geometry.ThreeD.Projection
     Geometry.ThreeD.Shapes
     Geometry.ThreeD.Size
     Geometry.ThreeD.Transform
@@ -45,6 +46,7 @@ library
     Geometry.Envelope
     Geometry.HasOrigin
     Geometry.Juxtapose
+    Geometry.LinearMap
     Geometry.Located
     Geometry.Parametric
     Geometry.Path

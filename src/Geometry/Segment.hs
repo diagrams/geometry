@@ -630,13 +630,15 @@ cubicCrossings
 cubicCrossings (P (V2 qx qy)) (P (V2 ax ay)) c1@(V2 _ c1y) c2@(V2 _ c2y) c3@(V2 _ c3y)
   = sum $ map tTest ts'
     where
+      eps = 1e-8
+
       -- potential t values at which the line y=qy intersects the segment
       ts' = filter inRange ts
       ts = cubForm ( 3*c1y - 3*c2y + c3y)
                    (-6*c1y + 3*c2y)
                    ( 3*c1y)
                    (ay - qy)
-      inRange t = t >= 0 && t <= 1
+      inRange t = t >= -eps && t <= 1+eps
 
       -- Check if the intersection point lies to the right of the query
       -- point. If it is return return the crossing sign depending on the

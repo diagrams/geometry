@@ -34,6 +34,9 @@ module Geometry.TwoD.Transform
   , scaleToX, scaleToY
   , scaleUToX, scaleUToY
 
+    -- * Conformal affine maps
+  , scalingRotationTo, scaleRotateTo
+
     -- * Translation
   , translationX, translateX
   , translationY, translateY
@@ -63,6 +66,7 @@ import           Geometry.TwoD.Vector
 import           Control.Lens         hiding (at, transform)
 
 import           Linear.Affine
+import           Linear.Metric        (quadrance)
 import           Linear.Vector
 
 -- Rotation ------------------------------------------------
@@ -203,6 +207,30 @@ scaleUToX w d = scale (w / diameter unitX d) d
 scaleUToY :: (InSpace v n t, HasBasis v, R2 v, Enveloped t, Transformable t) => n -> t -> t
 scaleUToY h d = scale (h / diameter unitY d) d
 {-# INLINE scaleUToY #-}
+
+-- Conformal affine maps -----------------------------------
+
+-- | The angle-preserving linear map that aligns the x-axis unit vector
+--   with the given vector.  See also 'scaleRotateTo'.
+scalingRotationTo :: Floating n => V2 n -> T2 n
+scalingRotationTo v = fromLinear (conf v) (conf w)
+  where
+    w = (v ^/ quadrance v) & _y %~ negate
+    conf (V2 a b) = V2 (V2 a (-b)) (V2 b a)
+{-# INLINE scalingRotationTo #-}
+
+-- | Rotate and uniformly scale around the local origin such that the
+--   x-axis aligns with the given vector.  This satisfies the equation
+--
+-- @
+-- scaleRotateTo v = rotateTo (dir v) . scale (norm v)
+-- @
+--
+-- up to floating point rounding errors, but is more accurate and
+-- performant since it avoids cancellable uses of trigonometric functions.
+scaleRotateTo :: (InSpace V2 n t, Transformable t, Floating n) => V2 n -> t -> t
+scaleRotateTo = transform . scalingRotationTo
+{-# INLINE scaleRotateTo #-}
 
 -- Translation ---------------------------------------------
 

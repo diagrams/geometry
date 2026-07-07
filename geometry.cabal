@@ -29,8 +29,10 @@ library
     Geometry.CubicSpline
     Geometry.CubicSpline.Boehm
     Geometry.CubicSpline.Internal
+    Geometry.Deform
     Geometry.ThreeD.Camera
     Geometry.ThreeD.Combinators
+    Geometry.ThreeD.Deform
     Geometry.ThreeD.Shapes
     Geometry.ThreeD.Size
     Geometry.ThreeD.Transform
@@ -58,6 +60,7 @@ library
     Geometry.TwoD.Arc
     Geometry.TwoD.Combinators
     Geometry.TwoD.Curvature
+    Geometry.TwoD.Deform
     Geometry.TwoD.Ellipse
     Geometry.TwoD.Offset
     Geometry.TwoD.Path

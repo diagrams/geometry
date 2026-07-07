@@ -257,6 +257,16 @@ instance (Additive v, Num n) => Monoid (Line v n) where
   mempty = Line mempty zero
   {-# INLINE mempty #-}
 
+-- | Compose two located lines by adding a segment joining the endpoint
+--   of the first to the starting point of the second.  Note, if you have
+--   two located lines such that the end of the first coincides with the
+--   start of the second, this will still add a trivial zero-length segment
+--   between them; in that case you are probably better off with something
+--   like @mapLoc (<> unLoc t2) t1@.
+instance (Metric v, OrderedField n) => Sem.Semigroup (Located (Line v n)) where
+  a@(Loc aLoc aLine) <> b@(Loc _ bLine) =
+    Loc aLoc (aLine Sem.<> fromOffsets [atStart b .-. atEnd a] Sem.<> bLine)
+
 instance Floating n => Action (Angle n) (Line V2 n) where
   act = rotate
 

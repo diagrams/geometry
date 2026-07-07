@@ -860,7 +860,7 @@ closingSegment off (CubicClosing c1 c2) = Cubic c1 c2 (negated off)
 data FixedSegment v n
   = FLinear !(Point v n) !(Point v n)
   | FCubic  !(Point v n) !(Point v n) !(Point v n) !(Point v n)
-  deriving (Show, Read, Eq)
+  deriving (Show, Read, Eq, Ord)
 
 type instance V (FixedSegment v n) = v
 type instance N (FixedSegment v n) = n

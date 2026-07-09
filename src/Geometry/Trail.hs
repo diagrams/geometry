@@ -1085,6 +1085,12 @@ instance Num n => DomainBounds (Trail v n)
 instance (Additive v, Fractional n, Real n) => Tangential (Trail v n) where
   tangentAtParam t p = withTrail (`tangentAtParam` p) (`tangentAtParam` p) t
 
+instance (Additive v, Num n) => TangentEndValues (Trail v n) where
+  tangentAtStart = withTrail tangentAtStart tangentAtStart
+  {-# INLINE tangentAtStart #-}
+  tangentAtEnd = withTrail tangentAtEnd tangentAtEnd
+  {-# INLINE tangentAtEnd #-}
+
 -- | Note that there is no @Sectionable@ instance for @Loop@, because
 --   it does not make sense (splitting a loop at a parameter results
 --   in a single line, not two loops).  However, it's convenient to

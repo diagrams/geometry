@@ -74,6 +74,14 @@ module Geometry.Segment
   , envelopeOf
   , traceOf
 
+    -- ** Polynomial solving
+    -- | Re-exported from "Diagrams.Solve.Polynomial".
+  , quadForm
+  , cubForm
+  , cubForm'
+  , quartForm
+  , quartForm'
+
     -- ** Segment calculations
   , paramsTangentTo
   , splitAtParams

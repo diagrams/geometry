@@ -206,6 +206,16 @@ tests =
         \(l :: Line V2 Double) ->
           (l `tangentAtParam` 0) =~ tangentAtStart l &&
           (l `tangentAtParam` 1) =~ tangentAtEnd l
+
+    -- Note: for a closed trail, @tangentAtParam t 1@ wraps around to
+    -- the start, whereas @tangentAtEnd@ reports the closing segment's
+    -- end tangent (matching the Loop instance), so the trail instance
+    -- is checked against the cut line instead.
+    , testProperty "tangent end values match the cut line (Trail)" $
+        \(t :: Trail V2 Double) ->
+          let l = withLine id t
+          in  tangentAtStart t =~ tangentAtStart l &&
+              tangentAtEnd t =~ tangentAtEnd l
     ]
 
 -- Ported from the tests of diagrams-lib PR #331: the first and last

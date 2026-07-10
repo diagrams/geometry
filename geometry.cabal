@@ -66,6 +66,7 @@ library
     Geometry.TwoD.Ellipse
     Geometry.TwoD.Offset
     Geometry.TwoD.Path
+    Geometry.TwoD.Path.Intersection
     Geometry.TwoD.Points
     Geometry.TwoD.Polygons
     Geometry.TwoD.Segment
@@ -113,6 +114,7 @@ test-suite tests
   type:             exitcode-stdio-1.0
   main-is:          Test.hs
   other-modules:    Geometry.Test.Trail
+                    Geometry.Test.TwoD.Path.Intersection
                     Geometry.Test.TwoD.Segment
   hs-source-dirs:   test
   default-language: Haskell2010
@@ -120,6 +122,8 @@ test-suite tests
     base,
     geometry,
     linear,
+    containers,
     tasty >= 0.10,
+    tasty-hunit >= 0.10,
     tasty-quickcheck >= 0.8,
     QuickCheck >= 2.7

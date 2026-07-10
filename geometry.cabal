@@ -76,6 +76,8 @@ library
     Geometry.TwoD.Transform
     Geometry.TwoD.Types
     Geometry.TwoD.Vector
+  other-modules:
+    Geometry.TwoD.Path.Internal.DD
   other-extensions:
     BangPatterns DeriveFunctor EmptyDataDecls FlexibleContexts
     FlexibleInstances GADTs GeneralizedNewtypeDeriving
@@ -106,17 +108,21 @@ library
     profunctors          >= 5.2    && < 5.7,
     unordered-containers >= 0.2    && < 0.3,
     vector               >= 0.12   && < 0.14
-  hs-source-dirs:      src
+  hs-source-dirs:      src, src-internal
   default-language:    Haskell2010
   ghc-options:         -Wall
 
 test-suite tests
   type:             exitcode-stdio-1.0
   main-is:          Test.hs
+  -- src-internal modules are deliberately compiled into the test suite
+  -- (they are not exposed by the library and depend only on base).
   other-modules:    Geometry.Test.Trail
+                    Geometry.Test.TwoD.Path.DD
                     Geometry.Test.TwoD.Path.Intersection
                     Geometry.Test.TwoD.Segment
-  hs-source-dirs:   test
+                    Geometry.TwoD.Path.Internal.DD
+  hs-source-dirs:   test, src-internal
   default-language: Haskell2010
   build-depends:
     base,

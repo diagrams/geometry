@@ -29,8 +29,11 @@ library
     Geometry.CubicSpline
     Geometry.CubicSpline.Boehm
     Geometry.CubicSpline.Internal
+    Geometry.Deform
     Geometry.ThreeD.Camera
     Geometry.ThreeD.Combinators
+    Geometry.ThreeD.Deform
+    Geometry.ThreeD.Projection
     Geometry.ThreeD.Shapes
     Geometry.ThreeD.Size
     Geometry.ThreeD.Transform
@@ -43,6 +46,7 @@ library
     Geometry.Envelope
     Geometry.HasOrigin
     Geometry.Juxtapose
+    Geometry.LinearMap
     Geometry.Located
     Geometry.Parametric
     Geometry.Path
@@ -51,12 +55,14 @@ library
     Geometry.Segment
     Geometry.Size
     Geometry.Space
+    Geometry.Tangent
     Geometry.Trace
     Geometry.Trail
     Geometry.Transform
     Geometry.TwoD.Arc
     Geometry.TwoD.Combinators
     Geometry.TwoD.Curvature
+    Geometry.TwoD.Deform
     Geometry.TwoD.Ellipse
     Geometry.TwoD.Offset
     Geometry.TwoD.Path
@@ -79,26 +85,41 @@ library
     DefaultSignatures DataKinds LambdaCase DeriveDataTypeable
     ConstraintKinds TypeSynonymInstances
   build-depends:
-    base                 >= 4.6    && < 5.0,
+    base                 >= 4.6    && < 4.22,
     adjunctions          >= 4.3    && < 4.5,
     array                >= 0.5    && < 0.6,
     binary               >= 0.8    && < 0.9,
-    bytes                >= 0.16   && < 0.18,
+    bytes                >= 0.15   && < 0.18,
     cereal               >= 0.5    && < 0.6,
-    containers           >= 0.5    && < 0.7,
+    containers           >= 0.5    && < 0.8,
     contravariant        >= 1.4    && < 1.6,
-    data-default-class   >= 0.1    && < 0.2,
-    deepseq              >= 1.4    && < 1.5,
+    data-default-class   >= 0.1    && < 0.3,
+    deepseq              >= 1.4    && < 1.6,
     diagrams-solve       >= 0.1    && < 0.2,
     distributive         >= 0.5    && < 0.7,
-    hashable             >= 1.2    && < 1.3,
-    intervals            >= 0.8    && < 0.9,
-    lens                 >= 4.15   && < 4.20,
-    linear               >= 1.20.1 && < 1.21,
-    monoid-extras        >= 0.4    && < 0.6,
-    profunctors          >= 5.2    && < 5.4,
+    hashable             >= 1.2    && < 1.6,
+    intervals            >= 0.8    && < 0.10,
+    lens                 >= 4.15   && < 5.4,
+    linear               >= 1.20.1 && < 1.24,
+    monoid-extras        >= 0.4    && < 0.8,
+    profunctors          >= 5.2    && < 5.7,
     unordered-containers >= 0.2    && < 0.3,
-    vector               >= 0.12   && < 0.13
+    vector               >= 0.12   && < 0.14
   hs-source-dirs:      src
   default-language:    Haskell2010
   ghc-options:         -Wall
+
+test-suite tests
+  type:             exitcode-stdio-1.0
+  main-is:          Test.hs
+  other-modules:    Geometry.Test.Trail
+                    Geometry.Test.TwoD.Segment
+  hs-source-dirs:   test
+  default-language: Haskell2010
+  build-depends:
+    base,
+    geometry,
+    linear,
+    tasty >= 0.10,
+    tasty-quickcheck >= 0.8,
+    QuickCheck >= 2.7

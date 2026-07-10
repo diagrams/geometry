@@ -46,7 +46,7 @@ fromFixedSeg = view fixed
 --   which lies at parameter t, if x has parameter a and y has parameter b.
 --   The usual @lerp@ arises by giving x parameter 0 and y parameter 1.
 affineCombo :: (Additive f, Fractional a) => a -> a -> a -> f a -> f a -> f a
-affineCombo a b t x y = lerp ((t-a)/(b-a)) y x
+affineCombo a b t x y = lerp ((t-a)/(b-a)) x y
 {-# INLINE affineCombo #-}
 
 -- | @windows k xs@ yields all the length-@k@ windows from @xs@, e.g.

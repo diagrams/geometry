@@ -86,6 +86,8 @@ module Geometry.Trail
     -- $fromtrail
 
   , FromTrail (..)
+  , TrailLike
+  , trailLike
   , fromSegments
   , fromVertices
   , (~~)
@@ -141,6 +143,7 @@ import qualified Data.Binary                        as Binary
 import           Data.Bytes.Get                     (getWord8)
 import           Data.Bytes.Put                     (putWord8)
 import           Data.Bytes.Serial
+import           Data.Fixed                         (div', mod')
 import           Data.Foldable
 import qualified Data.Foldable                      as F
 import           Data.Functor.Classes
@@ -155,6 +158,7 @@ import qualified Data.Serialize                     as Cereal
 import           Data.Traversable                   (mapAccumL)
 import           Geometry.Angle
 import           Geometry.TwoD.Transform
+import qualified Numeric.Interval.Kaucher           as K
 import           Numeric.Interval.NonEmpty.Internal
 
 import           Linear.Affine
@@ -233,8 +237,13 @@ type instance N (Line v n) = n
 type instance Codomain (Line v n) = v
 
 instance (Eq1 v, Eq n) => Eq (Line v n) where
-  Line s1 _ == Line s2 _ = length s1 == length s1 && eq1 (toList s1) (toList s2)
+  Line s1 _ == Line s2 _ = length s1 == length s2 && eq1 (toList s1) (toList s2)
   {-# INLINE (==) #-}
+
+instance Eq1 v => Eq1 (Line v) where
+  liftEq eq (Line s1 _) (Line s2 _) =
+    length s1 == length s2 && liftEq (liftEq eq) (toList s1) (toList s2)
+  {-# INLINE liftEq #-}
 
 instance Show1 v => Show1 (Line v) where
   liftShowsPrec x y d line = showParen (d > 10) $
@@ -251,6 +260,16 @@ instance (Additive v, Num n) => Monoid (Line v n) where
   {-# INLINE mappend #-}
   mempty = Line mempty zero
   {-# INLINE mempty #-}
+
+-- | Compose two located lines by adding a segment joining the endpoint
+--   of the first to the starting point of the second.  Note, if you have
+--   two located lines such that the end of the first coincides with the
+--   start of the second, this will still add a trivial zero-length segment
+--   between them; in that case you are probably better off with something
+--   like @mapLoc (<> unLoc t2) t1@.
+instance (Metric v, OrderedField n) => Sem.Semigroup (Located (Line v n)) where
+  a@(Loc aLoc aLine) <> b@(Loc _ bLine) =
+    Loc aLoc (aLine Sem.<> fromOffsets [atStart b .-. atEnd a] Sem.<> bLine)
 
 instance Floating n => Action (Angle n) (Line V2 n) where
   act = rotate
@@ -454,6 +473,114 @@ instance (Additive v, Num n) => TangentEndValues (Line v n) where
 instance (Additive v, Num n) => Reversing (Line v n) where
   reversing = \(Line ss o) -> Line (reversing $ fmap reversing ss) (negated o)
 
+-- | Compute the remainder mod 1.  Convenient for constructing loop
+--   parameterizations that wrap around.
+mod1 :: Real a => a -> a
+mod1 = (`mod'` 1)
+
+-- Construct a 'Line' from a sequence of segments, recomputing the
+-- cached offset.
+lineFromSeq :: (Additive v, Num n) => Seq (Segment v n) -> Line v n
+lineFromSeq ss = Line ss (F.foldl' (\o s -> o ^+^ offset s) zero ss)
+
+-- Convert a parameter on a line (uniform by segment) into a segment
+-- index together with a parameter on that segment.  Parameters less
+-- than 0 map onto the first segment; parameters greater than or equal
+-- to 1 map onto the last.
+lineSplitParam :: (Fractional n, Real n) => Int -> n -> (Int, n)
+lineSplitParam nSegs q
+  | q <  0    = (0        , q           * tSegs)
+  | q >= 1    = (nSegs - 1, 1 + (q - 1) * tSegs)
+  | otherwise = (x `div'` 1, mod1 x)
+  where
+    tSegs = fromIntegral nSegs
+    x     = q * tSegs
+
+lineSplitAtParam'
+  :: (Additive v, Fractional n, Real n)
+  => Line v n -> n -> ((Line v n, Line v n), n -> n)
+lineSplitAtParam' (Line t _) p
+  | nSegs == 0 = ((mempty, mempty), id)
+  | otherwise  = ((lineFromSeq treeL, lineFromSeq treeR), rescale)
+  where
+    nSegs = Seq.length t
+    tSegs = fromIntegral nSegs
+    (pSegs, pParam) = lineSplitParam nSegs p
+    (before, rest)  = Seq.splitAt pSegs t
+    (seg, after)    = case Seq.viewl rest of
+      s Seq.:< after' -> (s, after')
+      Seq.EmptyL      -> (Linear zero, rest)
+    (segL, segR) = seg `splitAtParam` pParam
+    (treeL, treeR)
+      | pParam == 0 = (before        , seg  <| after)
+      | pParam == 1 = (before |> seg ,         after)
+      | otherwise   = (before |> segL, segR <| after)
+    -- section uses rescale to find the new value of p1 after the split at p2
+    rescale u
+      | pSegs' == uSegs = (fromIntegral uSegs + uParam / pParam' {-^1-}) / (fromIntegral pSegs' + 1) {-^2-}
+      | otherwise       = u * tSegs / (fromIntegral pSegs' + 1) {-^3-}
+      where
+        -- param 0 on a segment is param 1 on the previous segment
+        (pSegs', pParam') | pParam == 0 = (pSegs - 1, 1)
+                          | otherwise   = (pSegs    , pParam)
+        (uSegs , uParam ) = lineSplitParam nSegs u
+        -- ^1 (pParam ≠ 0 → pParam' = pParam) ∧ (pParam = 0 → pParam' = 1) → pParam' ≠ 0
+        -- ^2 uSegs ≥ 0 ∧ pSegs' = uSegs → pSegs' ≥ 0 → pSegs' + 1 > 0
+        -- ^3 pSegs' + 1 = 0 → pSegs' = -1 → pSegs = 0 ∧ pParam = 0 → p = 0
+        --    → rescale is not called
+
+instance (Metric v, OrderedField n, Real n) => Parametric (Line v n) where
+  atParam t p = offset . fst $ splitAtParam t p
+
+instance Num n => DomainBounds (Line v n)
+
+instance (Metric v, OrderedField n, Real n) => Sectionable (Line v n) where
+  splitAtParam l p = fst $ lineSplitAtParam' l p
+
+  section x p1 p2 | p2 == 0   = reverseDomain . fst $ splitAtParam x p1
+                  | p1 <= p2  = let ((a, _), rescale) = lineSplitAtParam' x p2
+                                in  snd $ splitAtParam a (rescale p1)
+                  | otherwise = reverseDomain $ section x p2 p1
+
+  reverseDomain = reversing
+
+instance (Additive v, Fractional n, Real n) => Tangential (Line v n) where
+  tangentAtParam (Line t _) p
+    | nSegs == 0 = zero
+    | otherwise  = Seq.index t (min (nSegs - 1) i) `tangentAtParam` pp
+    where
+      nSegs   = Seq.length t
+      (i, pp) = lineSplitParam nSegs p
+
+instance (Metric v, OrderedField n, Real n) => HasArcLength (Line v n) where
+  arcLengthBounded eps (Line t _)
+    | Seq.null t = K.singleton 0
+    | otherwise  = F.foldl' (\i s -> i + arcLengthBounded (eps / tSegs) s) (K.singleton 0) t
+    where tSegs = fromIntegral (Seq.length t)
+
+  arcLengthToParam eps line@(Line t _) l
+    | Seq.null t   = 0
+    | l < 0        = case Seq.viewl t of
+        s Seq.:< _  -> arcLengthToParam eps s l / tSegs
+        _           -> 0
+    | l >= totalAL = case Seq.viewr t of
+        t' Seq.:> s ->
+          let p = arcLengthToParam (eps/2) s (l - arcLength (eps/2) (lineFromSeq t'))
+          in  (p - 1) / tSegs + 1
+        _           -> 0
+    | otherwise    = go (0 :: Int) 0 t
+    where
+      totalAL = arcLength eps line
+      tSegs   = fromIntegral (Seq.length t)
+      epsSeg  = eps / (2 * tSegs)
+      go !i !acc s = case Seq.viewl s of
+        Seq.EmptyL      -> 1
+        seg Seq.:< rest ->
+          let sl = arcLength epsSeg seg
+          in  if acc + sl >= l || Seq.null rest
+                then (fromIntegral i + arcLengthToParam (eps/2) seg (l - acc)) / tSegs
+                else go (i + 1) (acc + sl) rest
+
 ------------------------------------------------------------------------
 -- The Loop type
 ------------------------------------------------------------------------
@@ -478,6 +605,10 @@ data Loop v n = Loop !(Line v n) !(ClosingSegment v n)
 type instance V (Loop v n) = v
 type instance N (Loop v n) = n
 type instance Codomain (Loop v n) = v
+
+instance Eq1 v => Eq1 (Loop v) where
+  liftEq eq (Loop l1 c1) (Loop l2 c2) = liftEq eq l1 l2 && liftEq eq c1 c2
+  {-# INLINE liftEq #-}
 
 -- | Construct a @Loop@ from a list of segments and a 'ClosingSegment'.
 loopFromSegments :: (Additive v, Num n) => [Segment v n] -> ClosingSegment v n -> Loop v n
@@ -609,6 +740,17 @@ instance (Additive v, Num n) => EndValues (Loop v n) where
   atStart = const zero
   atEnd = const zero
 
+instance (Metric v, OrderedField n, Real n) => Parametric (Loop v n) where
+  atParam l p = cutLoop l `atParam` mod1 p
+
+instance Num n => DomainBounds (Loop v n)
+
+instance (Additive v, Fractional n, Real n) => Tangential (Loop v n) where
+  tangentAtParam l p = cutLoop l `tangentAtParam` mod1 p
+
+instance (Metric v, OrderedField n, Real n) => HasArcLength (Loop v n) where
+  arcLengthBounded eps = arcLengthBounded eps . cutLoop
+  arcLengthToParam eps l = arcLengthToParam eps (cutLoop l)
 
 instance (Additive v, Num n) => Reversing (Loop v n) where
   reversing = glueLine . reversing . cutLoop
@@ -634,6 +776,12 @@ data Trail v n
 type instance V (Trail v n) = v
 type instance N (Trail v n) = n
 type instance Codomain (Trail v n) = v
+
+instance Eq1 v => Eq1 (Trail v) where
+  liftEq eq (OpenTrail l1)   (OpenTrail l2)   = liftEq eq l1 l2
+  liftEq eq (ClosedTrail l1) (ClosedTrail l2) = liftEq eq l1 l2
+  liftEq _  _                _                = False
+  {-# INLINE liftEq #-}
 
 instance Show1 v => Show1 (Trail v) where
   liftShowsPrec x y d = \case
@@ -929,6 +1077,41 @@ instance (Additive v, Num n) => EndValues (Trail v n) where
     OpenTrail l   -> atEnd l
     ClosedTrail l -> atEnd l
 
+instance (Metric v, OrderedField n, Real n) => Parametric (Trail v n) where
+  atParam t p = withTrail (`atParam` p) (`atParam` p) t
+
+instance Num n => DomainBounds (Trail v n)
+
+instance (Additive v, Fractional n, Real n) => Tangential (Trail v n) where
+  tangentAtParam t p = withTrail (`tangentAtParam` p) (`tangentAtParam` p) t
+
+instance (Additive v, Num n) => TangentEndValues (Trail v n) where
+  tangentAtStart = withTrail tangentAtStart tangentAtStart
+  {-# INLINE tangentAtStart #-}
+  tangentAtEnd = withTrail tangentAtEnd tangentAtEnd
+  {-# INLINE tangentAtEnd #-}
+
+-- | Note that there is no @Sectionable@ instance for @Loop@, because
+--   it does not make sense (splitting a loop at a parameter results
+--   in a single line, not two loops).  However, it's convenient to
+--   have a @Sectionable@ instance for @Trail@; if the @Trail@
+--   contains a loop the loop will first be cut and then
+--   @splitAtParam@ called on the resulting line.  This is
+--   semantically a bit silly, so please don't rely on it. (*E.g.* if
+--   this is really the behavior you want, consider first calling
+--   'cutLoop' yourself.)
+instance (Metric v, OrderedField n, Real n) => Sectionable (Trail v n) where
+  splitAtParam t p = withLine (\l -> let (l1, l2) = splitAtParam l p
+                                     in  (OpenTrail l1, OpenTrail l2)) t
+
+  section t p1 p2 = withLine (OpenTrail . (\l -> section l p1 p2)) t
+
+  reverseDomain = reversing
+
+instance (Metric v, OrderedField n, Real n) => HasArcLength (Trail v n) where
+  arcLengthBounded = withLine . arcLengthBounded
+  arcLengthToParam eps tr al = withLine (\ln -> arcLengthToParam eps ln al) tr
+
 ------------------------------------------------------------------------
 -- FromTrail
 ------------------------------------------------------------------------
@@ -954,6 +1137,17 @@ instance (Additive v, Num n) => EndValues (Trail v n) where
 class FromTrail t where
   -- | Make a @t@ from a trail.
   fromLocTrail :: Located (Trail (V t) (N t)) -> t
+
+-- | Deprecated synonym for 'FromTrail', retained for compatibility
+--   with diagrams 1.x.
+type TrailLike = FromTrail
+{-# DEPRECATED TrailLike "Use FromTrail instead" #-}
+
+-- | Deprecated synonym for 'fromLocTrail', retained for compatibility
+--   with diagrams 1.x.
+trailLike :: FromTrail t => Located (Trail (V t) (N t)) -> t
+trailLike = fromLocTrail
+{-# DEPRECATED trailLike "Use fromLocTrail instead" #-}
 
 instance FromTrail t => FromTrail (Located t) where
   fromLocTrail t = fromLocTrail t `at` loc t

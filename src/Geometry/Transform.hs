@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeOperators #-}
 {-# LANGUAGE DefaultSignatures          #-}
 {-# LANGUAGE FlexibleContexts           #-}
 {-# LANGUAGE FlexibleInstances          #-}
@@ -82,10 +83,12 @@ module Geometry.Transform
 
 import           Control.DeepSeq       (NFData (..))
 import           Control.Lens          hiding (transform)
+import           Control.Lens          (Rewrapped, Traversable, Wrapped (..),
+                                        iso, (&), (.~))
 import           Data.Binary           as Binary
 import           Data.Bytes.Serial
 import           Data.Distributive
-import           Data.Foldable         as F
+import           Data.Foldable         (Foldable, toList)
 import           Data.Functor.Classes
 import           Data.Functor.Rep
 import           Data.Hashable
@@ -134,6 +137,11 @@ instance (Eq1 v, Eq n) => Eq (Transformation v n) where
   T m1 mInv1 v1  == T m2 mInv2 v2 = eqMatrix m1 m2 && eqMatrix mInv1 mInv2 && eq1 v1 v2
   {-# INLINE (==) #-}
 
+instance Eq1 v => Eq1 (Transformation v) where
+  liftEq eq (T m1 mInv1 v1) (T m2 mInv2 v2) =
+    liftEq (liftEq eq) m1 m2 && liftEq (liftEq eq) mInv1 mInv2 && liftEq eq v1 v2
+  {-# INLINE liftEq #-}
+
 instance (Show1 v, Show n) => Show (Transformation v n) where
   showsPrec p (T m mInv v) = showParen (p > 10) $
     showString "T " . showMatrix 11 m
@@ -152,8 +160,8 @@ eye = tabulate $ \(E e) -> zero & e .~ 1
 {-# INLINE eye #-}
 
 -- | Invert a transformation.
-inv :: (Additive v, F.Foldable v, Num n) => Transformation v n -> Transformation v n
-inv (T m mInv v) = T mInv m (mInv !* negated v)
+inv :: (Additive v, Foldable v, Num n) => Transformation v n -> Transformation v n
+inv (T m mInv v) = T mInv m (negated v *! m)
 {-# INLINE inv #-}
 
 -- | Get the translational component of a transformation.
@@ -177,14 +185,12 @@ dropTransl (T a a' _) = T a a' zero
 -- @
 -- 'transform' (t1 `tappend` t2) a === 'transform' t1 ('transform' t2 a)
 -- @
-tappend :: (Additive v, F.Foldable v, Num n)
+tappend :: (Additive v, Foldable v, Num n)
         => Transformation v n -> Transformation v n -> Transformation v n
 tappend (T m1 m1Inv v1) (T m2 m2Inv v2)
     = T (m1 !*! m2) (m2Inv !*! m1Inv) (v1 ^+^ m1 !* v2)
-{-# SPECIALIZE INLINE[0] tappend :: Transformation V1 Double -> Transformation V1 Double -> Transformation V1 Double #-}
-{-# SPECIALIZE INLINE[0] tappend :: Transformation V2 Double -> Transformation V2 Double -> Transformation V2 Double #-}
-{-# SPECIALIZE INLINE[0] tappend :: Transformation V3 Double -> Transformation V3 Double -> Transformation V3 Double #-}
-{-# INLINE tappend #-}
+{-# SPECIALIZE INLINE tappend :: Transformation V2 Double -> Transformation V2 Double -> Transformation V2 Double #-}
+{-# SPECIALIZE INLINE tappend :: Transformation V3 Double -> Transformation V3 Double -> Transformation V3 Double #-}
 
 -- | The empty, /i.e./ identity transformation.
 tempty :: (HasBasis v, Num n) => Transformation v n
@@ -305,7 +311,7 @@ dimen = \_ -> length (basis :: [v Int])
 --   columns) and the translation vector. This is mostly useful for
 --   implementing backends.
 onBasis :: Foldable v => Transformation v n -> ([v n], v n)
-onBasis (T m _ v) = (F.toList m, v)
+onBasis (T m _ v) = (toList m, v)
 
 -- Remove the nth element from a list
 remove :: Int -> [a] -> [a]
@@ -328,12 +334,12 @@ det m = sum [(-1)^i * (c1 !! i) * det (minor i 0 m) | i <- [0 .. (n-1)]]
 
 -- | Convert a vector v to a list of scalars.
 listRep :: Foldable v => v n -> [n]
-listRep = F.toList
+listRep = toList
 
 -- | Convert the linear part of a 'Transformation' to a matrix
 --   representation as a list of column vectors which are also lists.
 matrixRep :: (Additive v, Traversable v, Num n) => Transformation v n -> [[n]]
-matrixRep (T m _ _) = map (F.toList . (m !*)) basis
+matrixRep (T m _ _) = map (toList . (m !*)) basis
 
 -- | Convert a @'Transformation' v@ to a homogeneous matrix
 --   representation.  The final list is the translation.  The
@@ -341,7 +347,7 @@ matrixRep (T m _ _) = map (F.toList . (m !*)) basis
 --   always [0,0, ... 1] and this representation is the de facto
 --   standard for backends.
 matrixHomRep :: (Additive v, Traversable v, Num n) => Transformation v n -> [[n]]
-matrixHomRep t = mr ++ [F.toList tl]
+matrixHomRep t = mr ++ [toList tl]
   where
     mr = matrixRep t
     tl = transl t
@@ -450,7 +456,7 @@ instance (Transformable t, Ord t) => Transformable (S.Set t) where
 instance Transformable a => Transformable [a]
 instance Transformable a => Transformable (Seq a)
 instance Transformable a => Transformable (Tree a)
-instance Transformable a => Transformable (Option a)
+instance Transformable a => Transformable (Maybe a)
 instance Transformable a => Transformable (Map k a)
 instance Transformable a => Transformable (IntMap a)
 instance Transformable a => Transformable (HashMap k a)

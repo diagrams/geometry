@@ -306,6 +306,40 @@ tests =
                        @?= inside Winding bowtie p)
               [mkP2 0.5 0.15, mkP2 0.5 0.85, mkP2 (-1) 0.5]
 
+      -- sliver filtering
+    , testCase "near-tangent circles: tiny lens or empty, never NaN" $ do
+        let a = circle 1 :: Path V2 Double
+            wellFormed p = all okSeg (concatMap fixTrail (toListOf each p))
+            okSeg s = all okP [s `atParam` u | u <- [0, 0.25, 0.5, 0.75, 1]]
+            okP (P (V2 x y)) = not (isNaN x || isInfinite x
+                                    || isNaN y || isInfinite y)
+            run d = do
+              let b  = translate (V2 d 0) (circle 1) :: Path V2 Double
+                  i  = B.intersection Winding a b
+                  u  = B.union Winding (a <> b)
+              assertBool ("intersection well-formed at d=" ++ show d)
+                (wellFormed i)
+              assertBool ("union well-formed at d=" ++ show d) (wellFormed u)
+              -- any lens must be tiny; empty is fine too
+              assertBool ("lens is tiny or empty at d=" ++ show d)
+                (pathLen i < 0.1)
+              -- union stays sane: covers both centres, excludes far point
+              map (resIn u) [mkP2 0 0, mkP2 d 0, mkP2 5 0]
+                @?= [True, True, False]
+        mapM_ run [2 - 1e-9, 2, 2 + 1e-9, 2 - 1e-6, 2 - 1e-4]
+
+    , testCase "internally tangent circles: difference has no sliver" $ do
+        let a = circle 1 :: Path V2 Double
+            b = translate (V2 0.5 0) (circle 0.5) :: Path V2 Double
+            -- b touches a internally at (1, 0)
+            d = B.difference Winding a b
+            u = B.union Winding (a <> b)
+        map (resIn d) [mkP2 (-0.5) 0, mkP2 0.75 0, mkP2 2 0]
+          @?= [True, False, False]
+        -- union of internally tangent circles is just the outer circle
+        map (resIn u) [mkP2 0 0, mkP2 0.75 0, mkP2 2 0]
+          @?= [True, True, False]
+
     , testProperty "membership oracle on shared-edge rectangle pairs" $
         \(SharedOps a b ps) -> conjoin
           [ counterexample (show (name, p)) $

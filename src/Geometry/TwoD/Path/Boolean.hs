@@ -215,6 +215,32 @@ segmentArea (FCubic b0 b1 b2 b3) =
 loopSignedArea :: (OrderedField n, Real n) => Located (Trail V2 n) -> n
 loopSignedArea = sum . map segmentArea . fixTrail
 
+-- Control-polygon length of a fixed segment: an upper bound for its
+-- arc length (convex hull property), and at least the chord length.
+netLength :: (Floating n) => FixedSegment V2 n -> n
+netLength (FLinear a b)    = norm (b .-. a)
+netLength (FCubic a b c d) =
+  norm (b .-. a) + norm (c .-. b) + norm (d .-. c)
+
+-- Drop degenerate result loops: loops whose whole extent fits in a
+-- few snap balls, or whose enclosed area is below the snap-radius
+-- square (arbitrarily thin slivers between snapped boundaries, e.g.
+-- from two curves crossing at near-tangency).  Boundaries closer than
+-- the snap radius are already merged upstream, so anything below
+-- these bounds is stitching noise, not signal.
+pruneSlivers
+  :: (OrderedField n, Real n)
+  => n -> [Located (Loop V2 n)] -> [Located (Loop V2 n)]
+pruneSlivers tol = filter (not . degenerate)
+  where
+    r = snapRadius tol
+    degenerate l =
+         sum (map netLength segs) < 4 * r
+      || abs (loopSignedArea t) < r * r
+      where
+        t    = mapLoc wrapLoop l
+        segs = fixTrail t
+
 ------------------------------------------------------------------------
 -- The split / classify / stitch machinery
 ------------------------------------------------------------------------
@@ -239,7 +265,7 @@ regionize :: (OrderedField n, Real n)
           => n -> FillRule -> [Located (Loop V2 n)] -> [Located (Loop V2 n)]
 regionize tol fill loops0
   | null trails = []
-  | otherwise   = stitch (selectPieces tagged)
+  | otherwise   = pruneSlivers tol (stitch (selectPieces tagged))
   where
     trails = concatMap (decomposeSelf tol)
              [ mapLoc wrapLoop l | l <- loops0
@@ -298,7 +324,7 @@ binaryOp :: (OrderedField n, Real n)
 binaryOp tol combine as bs
   | null trailsA = onEmpty combine False bs  -- inA = False everywhere
   | null trailsB = onEmpty (flip combine) False as
-  | otherwise    = stitch (selectPieces tagged)
+  | otherwise    = pruneSlivers tol (stitch (selectPieces tagged))
   where
     trailsA = map (mapLoc wrapLoop) as
     trailsB = map (mapLoc wrapLoop) bs
@@ -433,9 +459,6 @@ splitSoup tol trails recs =
     -- ends are the same vertex they carry no connectivity
     sliver pc = pcStart pc == pcEnd pc
              && sum (map netLength (fixTrail (pcTrail pc))) < snapRadius tol
-    netLength (FLinear a b)    = norm (b .-. a)
-    netLength (FCubic a b c d) =
-      norm (b .-. a) + norm (c .-. b) + norm (d .-. c)
     nR   = length recs
     pts  = map (\(_, _, _, _, p) -> p) recs
 

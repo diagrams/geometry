@@ -66,6 +66,7 @@ library
     Geometry.TwoD.Ellipse
     Geometry.TwoD.Offset
     Geometry.TwoD.Path
+    Geometry.TwoD.Path.Boolean
     Geometry.TwoD.Path.Intersection
     Geometry.TwoD.Points
     Geometry.TwoD.Polygons

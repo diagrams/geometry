@@ -8,9 +8,6 @@ module Geometry.Test.TwoD.Path.Boolean
       tests
     ) where
 
-import           Control.Exception               (ErrorCall (..), evaluate,
-                                                  try)
-import           Data.List                       (isInfixOf)
 import           Data.Maybe                      (fromMaybe)
 
 import           Test.Tasty                      (TestTree)
@@ -22,6 +19,7 @@ import           Control.Lens                    (each, toListOf)
 import           Geometry                        hiding ((===))
 import           Geometry.TwoD.Path              (FillRule (..))
 import qualified Geometry.TwoD.Path.Boolean      as B
+import           Geometry.TwoD.Path.Intersection (splitTrailAt)
 
 import           Linear.Affine
 import           Linear.Metric
@@ -216,14 +214,118 @@ tests =
         map (resIn w) [mkP2 1.5 0, mkP2 0 0] @?= [True, True]
         map (resIn e) [mkP2 1.5 0, mkP2 0 0] @?= [True, False]
 
-    , testCase "coincident boundaries are rejected with an error" $ do
-        let c = circle 1 :: Path V2 Double
-        r <- try (evaluate (nLoops (B.difference Winding c c)))
-        case r of
-          Left (ErrorCall msg) -> assertBool msg
-            ("coincident boundaries not yet supported" `isInfixOf` msg)
-          Right _ -> assertBool "expected an error for coincident input" False
+      -- shared / coincident boundaries
+    , testCase "self operations: op a a (square and circle)" $ do
+        let go :: Path V2 Double -> IO ()
+            go a = do
+              let ins = mkP2 0.05 0.03  -- interior for both shapes
+              nLoops (B.difference Winding a a) @?= 0
+              nLoops (B.exclusion Winding a a)  @?= 0
+              resIn (B.union Winding (a <> a)) ins        @?= True
+              nLoops (B.union Winding (a <> a))           @?= 1
+              resIn (B.intersection Winding a a) ins      @?= True
+              nLoops (B.intersection Winding a a)         @?= 1
+        go (square 1)
+        go (circle 1)
+
+    , testCase "union EvenOdd (a <> a) is empty (doubled winding)" $
+        nLoops (B.union EvenOdd (circle 1 <> circle 1 :: Path V2 Double)) @?= 0
+
+    , testCase "two squares sharing an edge" $ do
+        let a = square 1                       :: Path V2 Double
+            b = translate (V2 1 0) (square 1)  :: Path V2 Double
+            pts = [mkP2 0.25 0, mkP2 1.25 0, mkP2 3 0]
+            u = B.union Winding (a <> b)
+            i = B.intersection Winding a b
+            d = B.difference Winding a b
+            x = B.exclusion Winding a b
+        -- union: one hexagonal outline, no interior edge
+        (nLoops u, pathLen u) @?= (1, 6)
+        map (resIn u) pts @?= [True, True, False]
+        -- intersection: empty (or degenerate), no crash
+        nLoops i @?= 0
+        -- difference: the original a
+        (nLoops d, pathLen d) @?= (1, 4)
+        map (resIn d) pts @?= [True, False, False]
+        -- exclusion: same as the union
+        (nLoops x, pathLen x) @?= (1, 6)
+        map (resIn x) pts @?= [True, True, False]
+
+    , testCase "shared edge with different segmentation" $ do
+        -- b's left edge is a's right edge, but split into two segments
+        let a = translate (V2 0.5 0.5) (square 1) :: Path V2 Double
+            b = toPath (loopFromSegments
+                  [ straight (V2 0 (-0.5)), straight (V2 0 (-0.5))
+                  , straight (V2 1 0), straight (V2 0 1) ]
+                  linearClosing `at` mkP2 1 1) :: Path V2 Double
+            u = B.union Winding (a <> b)
+        (nLoops u, pathLen u) @?= (1, 6)
+        nLoops (B.intersection Winding a b) @?= 0
+
+    , testCase "partially shared edge (offset squares)" $ do
+        let a = square 1 :: Path V2 Double
+            b = translate (V2 1 0.5) (square 1) :: Path V2 Double
+            u = B.union Winding (a <> b)
+        (nLoops u, pathLen u) @?= (1, 7)
+        map (resIn u) [mkP2 0 0, mkP2 1.2 0.6, mkP2 1.2 (-0.4)]
+          @?= [True, True, False]
+
+    , testCase "coincident circles with different segmentation" $ do
+        let a = circle 1 :: Path V2 Double
+            t = head (toListOf each a)
+            ln = mconcat [ withTrail id cutLoop (unLoc p)
+                         | p <- splitTrailAt t [0.1, 0.35, 0.6, 0.9] ]
+            b = toPath (glueLine ln `at` loc t) :: Path V2 Double
+            u = B.union Winding (a <> b)
+        nLoops u @?= 1
+        map (resIn u) [mkP2 0 0, mkP2 0.9 0, mkP2 1.1 0] @?= [True, True, False]
+        assertBool "union arc length is the input circle's perimeter"
+          (abs (pathLen u - pathLen a) < 1e-6)
+        nLoops (B.difference Winding a b) @?= 0
+
+    , testProperty "membership oracle on shared-edge rectangle pairs" $
+        \(SharedOps a b ps) -> conjoin
+          [ counterexample (show (name, p)) $
+              resIn (op tol Winding a b) p ===
+                combine (inside Winding a p) (inside Winding b p)
+          | (name, op, combine) <-
+              [ ("union",        \t f x y -> B.union' t f (x <> y), (||))
+              , ("intersection", B.intersection', (&&))
+              , ("difference",   B.difference', \x y -> x && not y)
+              , ("exclusion",    B.exclusion', (/=)) ]
+          , p <- ps ]
     ]
   where
     nLoops :: Path V2 Double -> Int
     nLoops = length . toListOf each
+
+    pathLen :: Path V2 Double -> Double
+    pathLen p = sum [ arcLength 1e-8 (unLoc t) | t <- toListOf each p ]
+
+-- Two rectangles sharing (part of) a vertical edge, the second one's
+-- shared edge possibly subdivided, plus sample points clear of both
+-- boundaries.
+data SharedOps = SharedOps (Path V2 Double) (Path V2 Double) [P2 Double]
+
+instance Show SharedOps where
+  show (SharedOps a b ps) = unlines [show a, show b, show ps]
+
+instance Arbitrary SharedOps where
+  arbitrary = do
+    w1 <- choose (0.8, 2); h1 <- choose (0.8, 2)
+    w2 <- choose (0.8, 2); h2 <- choose (0.8, 2)
+    dy <- oneof [pure 0, choose (-0.5, 0.5)]  -- full or partial edge share
+    k  <- elements [1, 2, 3]                  -- subdivision of b's left edge
+    let a = translate (V2 (- w1 / 2) 0) (rect w1 h1)
+        b = translate (V2 0 dy) (rectSubLeft w2 h2 k)
+    cand <- vectorOf 40 $
+      mkP2 <$> choose (-w1 - 1, w2 + 1) <*> choose (-3, 3)
+    pure (SharedOps a b (filter (\p -> clearOf a p && clearOf b p) cand))
+
+-- An axis-aligned w x h rectangle with its left edge on x=0 (centred
+-- vertically), the left edge split into k equal segments.
+rectSubLeft :: Double -> Double -> Int -> Path V2 Double
+rectSubLeft w h k = toPath (loopFromSegments segs linearClosing `at` mkP2 0 (h/2))
+  where
+    segs = replicate k (straight (V2 0 (-h / fromIntegral k)))
+        ++ [straight (V2 w 0), straight (V2 0 h)]

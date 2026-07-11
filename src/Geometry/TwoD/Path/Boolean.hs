@@ -22,13 +22,14 @@
 -- This is a native implementation (split \/ classify \/ stitch); it
 -- does not depend on the @cubicbezier@ package.
 --
--- Current limitations (to be lifted in a later stage):
+-- Coincident boundaries (between the two operands, or between loops
+-- of one operand) are supported: pieces running along each other
+-- within the snap radius are detected and classified as shared
+-- boundaries, so e.g. @union a a@, @difference a a@ and unions of
+-- shapes sharing an edge behave as expected.
 --
---   * individual loops must not intersect themselves;
---
---   * operand boundaries must not run along each other: coincident
---     boundary segments between the two operands are detected and
---     reported with an 'error' rather than producing wrong output.
+-- Current limitation (to be lifted in a later stage): individual
+-- loops must not intersect themselves.
 --
 -----------------------------------------------------------------------------
 
@@ -43,11 +44,12 @@ module Geometry.TwoD.Path.Boolean
   ) where
 
 import           Data.List                       (foldl', minimumBy,
-                                                  sortBy)
+                                                  partition, sortBy)
 import qualified Data.IntMap.Strict              as IM
 import           Data.Maybe                      (mapMaybe)
 import           Data.Ord                        (comparing)
 import qualified Data.Sequence                   as Seq
+import           Data.Tuple                      (swap)
 
 import           Control.Lens                    (each, reversing, toListOf)
 
@@ -151,13 +153,12 @@ loopExclusion :: (OrderedField n, Real n)
               -> [Located (Loop V2 n)]
               -> [Located (Loop V2 n)]
 loopExclusion tol fill as bs =
-     binaryOp tol (||) as' bs'
-  ++ map (mapLoc reversing) (binaryOp tol (&&) as' bs')
-  -- xor = union with the intersection reversed into holes; stitching
-  -- the two boundaries separately avoids 4-valent stitch vertices.
-  where
-    as' = regionize tol fill as
-    bs' = regionize tol fill bs
+  binaryOp tol (/=) (regionize tol fill as) (regionize tol fill bs)
+  -- single stitch (rather than union plus reversed intersection):
+  -- coincident boundaries between the two composed results would
+  -- otherwise survive as cancelling loop pairs (e.g. xor a a); the
+  -- 4-valent stitch vertices this creates are resolved by the
+  -- leftmost-turn rule in 'stitch'.
 
 ------------------------------------------------------------------------
 -- Conversions and default tolerance
@@ -238,32 +239,51 @@ regionize :: (OrderedField n, Real n)
           => n -> FillRule -> [Located (Loop V2 n)] -> [Located (Loop V2 n)]
 regionize tol fill loops0
   | null trails = []
-  | otherwise   = stitch (selectPieces memb pieces)
+  | otherwise   = stitch (selectPieces tagged)
   where
     trails = [ mapLoc wrapLoop l | l <- loops0
              , numSegments (unLoc l) > (0 :: Int) ]
     signs  = map (signum . loopSignedArea) trails
 
-    recs = checkCoincident tol
-             [ (sa, sb)
-             | (i, sa') <- zip [0 :: Int ..] (map fixTrail trails)
-             , (j, sb') <- zip [0 ..] (map fixTrail trails)
-             , i < j, sa <- sa', sb <- sb' ] $
-           [ (piTrailA i, piTrailB i
+    (is, ovs) =
+      pathSelfIntersectionsO' tol (snapRadius tol) (Path (Seq.fromList trails))
+
+    recs = [ (piTrailA i, piTrailB i
              , segToTrailParam (trails !! piTrailA i) (piSegA i) (piParamA i)
              , segToTrailParam (trails !! piTrailB i) (piSegB i) (piParamB i)
              , piPoint i)
-           | i <- pathSelfIntersections' tol (Path (Seq.fromList trails))
-           , piTrailA i /= piTrailB i ]
+           | i <- is, piTrailA i /= piTrailB i ]
            -- within-loop self-intersections are ignored (stage 3)
+        ++ concat [ overlapEndRecords trails trails o
+                  | o <- ovs, poTrailA o /= poTrailB o ]
 
     pieces = splitSoup tol trails recs
+
+    (shared, plain) = pairShared tol (/=) pieces
+    tagged = [ (p, memb (pcLoop p)) | p <- plain ]
+          ++ [ (p, membShared (pcLoop p) grp) | (p, grp) <- shared ]
+
+    wOf l | signs !! l > 0 = (1, 0)
+          | otherwise      = (0, -1)
 
     memb l pt = (side wl, side wr)
       where
         c = mconcat [ sample t pt | (j, t) <- zip [0 ..] trails, j /= l ]
-        (wl, wr) | signs !! l > 0 = (1, 0)
-                 | otherwise      = (0, -1)
+        (wl, wr) = wOf l
+        side w = inRule fill (c <> Crossings w)
+
+    -- Membership on both sides of a piece of loop la that runs along
+    -- coincident pieces of the loops in grp: sampling would land on
+    -- those loops' boundaries, so their winding contributions are
+    -- added synthetically, oriented relative to the kept piece.
+    membShared la grp pt = (side (wal + sum (map fst wbs))
+                           , side (war + sum (map snd wbs)))
+      where
+        excl = la : map fst grp
+        c = mconcat [ sample t pt | (j, t) <- zip [0 ..] trails
+                    , j `notElem` excl ]
+        (wal, war) = wOf la
+        wbs = [ if sd then wOf lb else swap (wOf lb) | (lb, sd) <- grp ]
         side w = inRule fill (c <> Crossings w)
 
 -- | Binary boolean of two regionized loop sets (see 'regionize'):
@@ -276,7 +296,7 @@ binaryOp :: (OrderedField n, Real n)
 binaryOp tol combine as bs
   | null trailsA = onEmpty combine False bs  -- inA = False everywhere
   | null trailsB = onEmpty (flip combine) False as
-  | otherwise    = stitch (selectPieces memb pieces)
+  | otherwise    = stitch (selectPieces tagged)
   where
     trailsA = map (mapLoc wrapLoop) as
     trailsB = map (mapLoc wrapLoop) bs
@@ -291,6 +311,13 @@ binaryOp tol combine as bs
 
     pieces = splitSoup tol trails recs
 
+    (shared, plain) = pairShared tol (\i j -> (i < nA) /= (j < nA)) pieces
+    tagged = [ (p, memb (pcLoop p)) | p <- plain ]
+          ++ [ (p, membShared (pcLoop p) grp) | (p, grp) <- shared ]
+
+    wOf l | signs !! l > 0 = (1, 0)
+          | otherwise      = (0, -1)
+
     memb l pt
       | l < nA    = let o = isInsideWinding pathB pt
                     in  (combine (side wl) o, combine (side wr) o)
@@ -300,9 +327,31 @@ binaryOp tol combine as bs
         others | l < nA    = [ t | (j, t) <- zip [0 ..] trailsA, j /= l ]
                | otherwise = [ t | (j, t) <- zip [nA ..] trailsB, j /= l ]
         c = mconcat [ sample t pt | t <- others ]
-        (wl, wr) | signs !! l > 0 = (1, 0)
-                 | otherwise      = (0, -1)
+        (wl, wr) = wOf l
         side w = (c <> Crossings w) /= 0  -- operands are regionized
+
+    -- Membership on both sides of a piece of loop la coincident with
+    -- pieces of the other operand's loops in grp: the other operand's
+    -- winding at the piece cannot be sampled (the sample point lies on
+    -- its boundary), so the coincident loops' contributions are added
+    -- synthetically, oriented relative to the kept piece.
+    membShared la grp pt
+      | la < nA   = (combine thisL otherL, combine thisR otherR)
+      | otherwise = (combine otherL thisL, combine otherR thisR)
+      where
+        excl = la : map fst grp
+        sameOp i k = (i < nA) == (k < nA)
+        cThis  = mconcat [ sample t pt | (j, t) <- zip [0 ..] trails
+                         , sameOp j la, j /= la ]
+        cOther = mconcat [ sample t pt | (j, t) <- zip [0 ..] trails
+                         , not (sameOp j la), j `notElem` excl ]
+        (wal, war) = wOf la
+        wbs = [ if sd then wOf lb else swap (wOf lb) | (lb, sd) <- grp ]
+        (obl, obr) = (sum (map fst wbs), sum (map snd wbs))
+        thisL  = (cThis  <> Crossings wal) /= 0
+        thisR  = (cThis  <> Crossings war) /= 0
+        otherL = (cOther <> Crossings obl) /= 0
+        otherR = (cOther <> Crossings obr) /= 0
 
 -- One operand is empty: the other operand's loops are kept or dropped
 -- wholesale according to the combine function.
@@ -315,42 +364,44 @@ onEmpty combine other ls
   -- flips across the boundary\" degenerates to the two cases above)
 
 -- Intersection records between two lists of loop trails, with global
--- trail parameters.
+-- trail parameters: crossings from the Bézier clipper plus the ends
+-- of coincident overlaps (see 'overlapEndRecords').
 intersectionRecords
   :: (OrderedField n, Real n)
   => n -> [Located (Trail V2 n)] -> [Located (Trail V2 n)]
   -> [(Int, Int, n, n, P2 n)]
 intersectionRecords tol tas tbs =
-  checkCoincident tol
-    [ (sa, sb) | sa <- concatMap fixTrail tas, sb <- concatMap fixTrail tbs ]
-    [ ( piTrailA i, piTrailB i
-      , segToTrailParam (tas !! piTrailA i) (piSegA i) (piParamA i)
-      , segToTrailParam (tbs !! piTrailB i) (piSegB i) (piParamB i)
-      , piPoint i )
-    | i <- pathIntersections' tol (Path (Seq.fromList tas))
-                                  (Path (Seq.fromList tbs)) ]
-
--- Guard against coincident segment pairs before running the Bézier
--- clipper (which does not terminate on coincident cubics): a pair
--- whose endpoints and midpoint all agree within the snap radius (in
--- either orientation) is treated as a shared boundary, which is not
--- yet supported.
--- TODO(stage 3): shared-boundary pieces as a third classification
--- state instead of an error; also detect partial (sub-segment)
--- overlaps, which this endpoint+midpoint check misses.
-checkCoincident
-  :: (OrderedField n)
-  => n -> [(FixedSegment V2 n, FixedSegment V2 n)] -> a -> a
-checkCoincident tol segPairs k
-  | any coincident segPairs
-  = error "Geometry.TwoD.Path.Boolean: coincident boundaries not yet supported"
-  | otherwise = k
+     [ ( piTrailA i, piTrailB i
+       , segToTrailParam (tas !! piTrailA i) (piSegA i) (piParamA i)
+       , segToTrailParam (tbs !! piTrailB i) (piSegB i) (piParamB i)
+       , piPoint i )
+     | i <- is ]
+  ++ concatMap (overlapEndRecords tas tbs) ovs
   where
-    close p q = norm (p .-. q) < snapRadius tol
-    coincident (sa, sb) =
-         close (sa `atParam` 0.5) (sb `atParam` 0.5)
-      && (  (close (sa `atParam` 0) (sb `atParam` 0) && close (sa `atParam` 1) (sb `atParam` 1))
-         || (close (sa `atParam` 0) (sb `atParam` 1) && close (sa `atParam` 1) (sb `atParam` 0)) )
+    (is, ovs) = pathIntersectionsO' tol (snapRadius tol)
+                  (Path (Seq.fromList tas)) (Path (Seq.fromList tbs))
+
+-- The two ends of a coincident overlap as split records: both loops
+-- are split where the overlap starts and where it ends (i.e. at each
+-- other's endpoint projections), so the coincident stretch becomes a
+-- pair of pieces between the same two arrangement vertices, matched
+-- up later by 'pairShared'.
+overlapEndRecords
+  :: (OrderedField n, Real n)
+  => [Located (Trail V2 n)] -> [Located (Trail V2 n)]
+  -> PathOverlap n
+  -> [(Int, Int, n, n, P2 n)]
+overlapEndRecords tas tbs o =
+  [ ( poTrailA o, poTrailB o
+    , segToTrailParam ta (poSegA o) ua
+    , segToTrailParam tb (poSegB o) ub
+    , seg `atParam` ua )
+  | (ua, ub) <- [ (fst (poRangeA o), fst (poRangeB o))
+                , (snd (poRangeA o), snd (poRangeB o)) ] ]
+  where
+    ta  = tas !! poTrailA o
+    tb  = tbs !! poTrailB o
+    seg = fixTrail ta !! poSegA o
 
 -- Snap radius for merging duplicate intersection reports across
 -- operands: covers the ~|velocity| * tol scatter of Bézier-clipping
@@ -442,17 +493,74 @@ joinTrails :: (OrderedField n)
            => Located (Trail V2 n) -> Located (Trail V2 n) -> Located (Trail V2 n)
 joinTrails a b = wrapLine (lineOf a <> lineOf b) `at` loc a
 
+-- Group coincident pieces: pieces of distinct loops (accepted by the
+-- predicate on loop indices) running along each other between the
+-- same pair of arrangement vertices.  For each group the first piece
+-- is kept as representative, together with the loop index and
+-- relative direction of every dropped copy.
+pairShared
+  :: (OrderedField n, Real n)
+  => n -> (Int -> Int -> Bool)
+  -> [PieceC n]
+  -> ([(PieceC n, [(Int, Bool)])], [PieceC n])
+pairShared tol pairable = go
+  where
+    go [] = ([], [])
+    go (p : ps) = case partition matches ps of
+        ([], _)      -> let (grps, rest) = go ps in (grps, p : rest)
+        (same, rest) ->
+          let (grps, rest') = go rest
+          in  ((p, [ (pcLoop q, sameDir p q) | q <- same ]) : grps, rest')
+      where
+        matches q = pairable (pcLoop p) (pcLoop q) && coincidePieces tol p q
+
+    -- Whether q traverses the shared geometry in the same direction
+    -- as p.  With distinct endpoint vertices the vertex ids decide;
+    -- for one-vertex (closed) pieces compare the parameter sweep.
+    sameDir p q
+      | pcStart p /= pcEnd p || pcStart q /= pcEnd q
+      = pcStart q == pcStart p && pcEnd q == pcEnd p
+      | otherwise
+      = let onP u = fst (nearestOnPiece tol p (pcTrail q `atParam` u))
+        in  onP 0.25 < onP 0.75
+
+-- Two pieces are coincident when they connect the same arrangement
+-- vertices (in either direction) and each one's sample points lie
+-- within the snap radius of the other piece.
+coincidePieces :: (OrderedField n, Real n) => n -> PieceC n -> PieceC n -> Bool
+coincidePieces tol p q =
+     idsOk
+  && all (\u -> distTo p (pcTrail q `atParam` u) < r) us
+  && all (\u -> distTo q (pcTrail p `atParam` u) < r) us
+  where
+    r  = snapRadius tol
+    us = [0.25, 0.5, 0.75]
+    idsOk = (pcStart q, pcEnd q) == (pcStart p, pcEnd p)
+         || (pcStart q, pcEnd q) == (pcEnd p, pcStart p)
+    distTo t pt = snd (nearestOnPiece tol t pt)
+
+-- Nearest point on a piece: (global trail parameter, distance).
+nearestOnPiece
+  :: (OrderedField n, Real n)
+  => n -> PieceC n -> P2 n -> (n, n)
+nearestOnPiece tol p pt =
+  minimumBy (comparing snd)
+    [ ((fromIntegral i + u) / fromIntegral (length segs), d)
+    | (i, seg) <- zip [0 :: Int ..] segs
+    , let (u, d) = nearestParam tol seg pt ]
+  where
+    segs = fixTrail (pcTrail p)
+
 -- Classify pieces by 3-point midpoint region sampling (majority vote
 -- per side), keep those across which membership flips, oriented with
 -- the region on the left.
 selectPieces
   :: (OrderedField n, Real n)
-  => (Int -> P2 n -> (Bool, Bool))  -- loop ix -> sample -> (left, right)
+  => [(PieceC n, P2 n -> (Bool, Bool))]  -- piece, sample -> (left, right)
   -> [PieceC n]
-  -> [PieceC n]
-selectPieces memb = mapMaybe classify
+selectPieces = mapMaybe classify
   where
-    classify pc
+    classify (pc, memb)
       | mL == mR  = Nothing
       | mR        = Just (reversePiece pc)  -- region on the right: flip
       | otherwise = Just pc
@@ -466,7 +574,7 @@ selectPieces memb = mapMaybe classify
         samples  = [ pcTrail pc `atParam` u
                    | u <- [0.2360679774997897, 0.6180339887498949
                           , 0.8541019662496845] ]
-        votes    = map (memb (pcLoop pc)) samples
+        votes    = map memb samples
         mL       = majority (map fst votes)
         mR       = majority (map snd votes)
     majority bs = 2 * length (filter id bs) > length bs

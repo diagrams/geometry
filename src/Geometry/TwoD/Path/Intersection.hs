@@ -27,6 +27,13 @@ module Geometry.TwoD.Path.Intersection
   , pathSelfIntersections
   , pathSelfIntersections'
 
+    -- * Coincident (overlapping) boundaries
+  , PathOverlap (..)
+  , segmentOverlap
+  , nearestParam
+  , pathIntersectionsO'
+  , pathSelfIntersectionsO'
+
     -- * Trail parameters
   , segToTrailParam
 
@@ -34,18 +41,23 @@ module Geometry.TwoD.Path.Intersection
   , splitTrailAt
   ) where
 
-import           Data.List             (nub, sort)
+import           Data.List             (maximumBy, minimumBy, nub, sort)
+import           Data.Ord              (comparing)
 
 import           Control.Lens          (has, toListOf, each)
 
 import           Geometry.Located
-import           Geometry.Parametric   (atEnd, splitAtParam)
+import           Geometry.Parametric   (atEnd, atParam, splitAtParam)
 import           Geometry.Path
 import           Geometry.Segment
 import           Geometry.Space
 import           Geometry.Trail
-import           Geometry.TwoD.Segment (segmentSegment)
+import           Geometry.TwoD.Segment (closestParam', segmentSegment)
 import           Geometry.TwoD.Types
+
+import           Linear.Affine
+import           Linear.Metric
+import           Linear.V2
 
 ------------------------------------------------------------------------
 -- Tolerance
@@ -164,6 +176,169 @@ pathSelfIntersections' e path = concatMap go (zip [0..] trailInfos)
       | sj == si + 1                   , ta > 1 - w, tb < w     = True
       | loop && si == 0 && sj == m - 1 , ta < w    , tb > 1 - w = True
       | otherwise                                               = False
+
+------------------------------------------------------------------------
+-- Coincident (overlapping) boundaries
+------------------------------------------------------------------------
+
+-- | A coincident (sub-)segment overlap between two path segments: the
+--   two segments run along each other, within a proximity radius, over
+--   the given parameter ranges.  Addressing is as in
+--   'PathIntersection'.  'poRangeA' is increasing; 'poRangeB' is
+--   decreasing when the two segments traverse the shared piece in
+--   opposite directions.  Matching ends pair up: @fst poRangeA@
+--   corresponds to @fst poRangeB@.
+data PathOverlap n = PathOverlap
+  { poTrailA :: !Int
+  , poTrailB :: !Int
+  , poSegA   :: !Int
+  , poSegB   :: !Int
+  , poRangeA :: !(n, n)
+  , poRangeB :: !(n, n)
+  } deriving (Show, Eq)
+
+-- | The parameter of the point on a segment nearest to the given
+--   point, together with the distance to it.  Considers the endpoints
+--   as well as the interior critical points from 'closestParam''.
+nearestParam :: OrderedField n => n -> FixedSegment V2 n -> P2 n -> (n, n)
+nearestParam e seg p =
+  minimumBy (comparing snd)
+    [ (t, norm (seg `atParam` t .-. p))
+    | t <- 0 : 1 : filter (\t -> t > 0 && t < 1) (closestParam' e seg p) ]
+
+-- | Detect a coincident overlap between two segments: a pair of
+--   parameter ranges over which the segments run along each other
+--   within the given radius.  Returns 'Nothing' for pure crossings and
+--   for contacts shorter than the radius (those are left to the
+--   Bézier clipper).
+--
+--   Candidate overlap ends are found by projecting each segment's
+--   endpoints onto the other segment; the candidate range is then
+--   verified by sampling interior points of one segment against the
+--   other.  The check is tolerance-based: segments within @radius@ of
+--   each other over a stretch are reported as overlapping even if not
+--   exactly coincident (e.g. near-tangent contacts), which matches the
+--   snap-rounding of intersection points downstream.
+segmentOverlap
+  :: OrderedField n
+  => n  -- ^ tolerance (for 'closestParam'')
+  -> n  -- ^ proximity radius
+  -> FixedSegment V2 n -> FixedSegment V2 n
+  -> Maybe ((n, n), (n, n))
+segmentOverlap e r sa sb
+  | length cands < 2       = Nothing
+  | chord <= r             = Nothing  -- point contact, not an overlap
+  | all interiorClose mids = Just ((ta0, ta1), (tb0, tb1))
+  | otherwise              = Nothing
+  where
+    -- candidate (parameter on A, parameter on B) pairs at which an
+    -- overlap could start or end: each segment's endpoints projected
+    -- onto the other segment
+    cands =
+      [ (ta, tb)
+      | tb <- [0, 1]
+      , let (ta, d) = nearestParam e sa (sb `atParam` tb), d < r ] ++
+      [ (ta, tb)
+      | ta <- [0, 1]
+      , let (tb, d) = nearestParam e sb (sa `atParam` ta), d < r ]
+
+    (ta0, tb0) = minimumBy (comparing fst) cands
+    (ta1, tb1) = maximumBy (comparing fst) cands
+
+    chord = norm (sa `atParam` ta1 .-. sa `atParam` ta0)
+
+    mids = [ ta0 + u * (ta1 - ta0) | u <- [0.25, 0.5, 0.75] ]
+    interiorClose t = snd (nearestParam e sb (sa `atParam` t)) < r
+
+-- | Like 'pathIntersections'', but additionally detects coincident
+--   overlaps (given a proximity radius, second argument) between
+--   segment pairs.  Overlapping pairs are reported in the second
+--   component and are /not/ run through the Bézier clipper (which does
+--   not terminate on coincident curves).
+pathIntersectionsO'
+  :: OrderedField n
+  => n -> n -> Path V2 n -> Path V2 n
+  -> ([PathIntersection n], [PathOverlap n])
+pathIntersectionsO' e r pa pb =
+  ( concat [ [ PathIntersection ti tj si sj ta tb p | (ta, tb, p) <- is ]
+           | (ti, tj, si, sj, Right is) <- results ]
+  , [ PathOverlap ti tj si sj ra rb
+    | (ti, tj, si, sj, Left (ra, rb)) <- results ] )
+  where
+    results =
+      [ (ti, tj, si, sj, res)
+      | (ti, sa)  <- zip [0..] (fixPath pa)
+      , (tj, sb)  <- zip [0..] (fixPath pb)
+      , (si, s1)  <- zip [0..] sa
+      , (sj, s2)  <- zip [0..] sb
+      , res <- pairResult e r s1 s2
+      ]
+
+-- Overlap or intersections of one segment pair; the box prefilter
+-- keeps the (relatively expensive) overlap projection off distant
+-- pairs.
+pairResult
+  :: OrderedField n
+  => n -> n -> FixedSegment V2 n -> FixedSegment V2 n
+  -> [Either ((n, n), (n, n)) [(n, n, P2 n)]]
+pairResult e r s1 s2
+  | segBoxesNear r s1 s2
+  , Just o <- segmentOverlap e r s1 s2
+  = [Left o]
+  | s1 == s2  = []   -- identical: full overlap (caught above); guard anyway
+  | otherwise = [Right (segmentSegment e s1 s2)]
+
+segBoxesNear :: OrderedField n => n -> FixedSegment V2 n -> FixedSegment V2 n -> Bool
+segBoxesNear r s1 s2 = nearIn vx && nearIn vy
+  where
+    ctrls (FLinear a b)      = [a, b]
+    ctrls (FCubic a b c d)   = [a, b, c, d]
+    xs1 = [ x | P (V2 x _) <- ctrls s1 ]; ys1 = [ y | P (V2 _ y) <- ctrls s1 ]
+    xs2 = [ x | P (V2 x _) <- ctrls s2 ]; ys2 = [ y | P (V2 _ y) <- ctrls s2 ]
+    vx = ((minimum xs1, maximum xs1), (minimum xs2, maximum xs2))
+    vy = ((minimum ys1, maximum ys1), (minimum ys2, maximum ys2))
+    nearIn ((lo1, hi1), (lo2, hi2)) = lo1 <= hi2 + r && lo2 <= hi1 + r
+
+-- | Like 'pathSelfIntersections'', but additionally detects coincident
+--   overlaps between segment pairs (as 'pathIntersectionsO'').
+--   Overlaps of consecutive segments' mere endpoint touches are not
+--   reported (the contact is shorter than the radius); crossings keep
+--   the shared-endpoint exclusion of 'pathSelfIntersections''.
+pathSelfIntersectionsO'
+  :: OrderedField n
+  => n -> n -> Path V2 n
+  -> ([PathIntersection n], [PathOverlap n])
+pathSelfIntersectionsO' e r path =
+  ( concat [ [ PathIntersection ti tj si sj ta tb p
+             | (ta, tb, p) <- is
+             , ti /= tj || not (sharedTouch ti si sj ta tb) ]
+           | (ti, tj, si, sj, Right is) <- results ]
+  , [ PathOverlap ti tj si sj ra rb
+    | (ti, tj, si, sj, Left (ra, rb)) <- results ] )
+  where
+    trailInfos = [ (has _LocLoop t, fixTrail t) | t <- toListOf each path ]
+
+    results = concatMap go (zip [0..] trailInfos)
+    go (ti, (_, segs)) =
+         [ (ti, ti, si, sj, res)
+         | (si, s1) <- zip [0..] segs
+         , (sj, s2) <- drop (si + 1) (zip [0..] segs)
+         , res      <- pairResult e r s1 s2
+         ]
+      ++ [ (ti, tj, si, sj, res)
+         | (tj, (_, segs')) <- drop (ti + 1) (zip [0..] trailInfos)
+         , (si, s1)         <- zip [0..] segs
+         , (sj, s2)         <- zip [0..] segs'
+         , res              <- pairResult e r s1 s2
+         ]
+
+    w = sqrt e
+    sharedTouch ti si sj ta tb =
+      case trailInfos !! ti of
+        (loop, segs) ->
+          let m = length segs
+          in     (sj == si + 1                  && ta > 1 - w && tb < w)
+              || (loop && si == 0 && sj == m - 1 && ta < w && tb > 1 - w)
 
 ------------------------------------------------------------------------
 -- Trail parameters and splitting

@@ -215,13 +215,6 @@ segmentArea (FCubic b0 b1 b2 b3) =
 loopSignedArea :: (OrderedField n, Real n) => Located (Trail V2 n) -> n
 loopSignedArea = sum . map segmentArea . fixTrail
 
--- Control-polygon length of a fixed segment: an upper bound for its
--- arc length (convex hull property), and at least the chord length.
-netLength :: (Floating n) => FixedSegment V2 n -> n
-netLength (FLinear a b)    = norm (b .-. a)
-netLength (FCubic a b c d) =
-  norm (b .-. a) + norm (c .-. b) + norm (d .-. c)
-
 -- Drop degenerate result loops: loops whose whole extent fits in a
 -- few snap balls, or whose enclosed area is below the snap-radius
 -- square (arbitrarily thin slivers between snapped boundaries, e.g.

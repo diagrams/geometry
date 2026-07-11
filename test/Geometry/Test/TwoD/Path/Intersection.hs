@@ -220,6 +220,16 @@ tests =
           in  and [ (s `atParam` t1) .=~. (s `atParam` t2)
                   | s <- segs, Just (t1, t2) <- [cubicSelfIntersection s] ]
 
+    , testCase "no phantom self-intersection at a loop's closing vertex" $ do
+        -- regression: this translated circle's closing gap is one ulp,
+        -- and the Bézier clipper used to report the (first, last)
+        -- segment touch with garbage parameters; the wrap-around
+        -- exclusion must treat the pair as adjacent even though the
+        -- degenerate closing segment sits between them
+        let c = translate (V2 0.036539191736 (-0.9226505740068078))
+                  (circle 1.3998224421345065) :: Path V2 Double
+        pathSelfIntersections' 1e-7 c @?= []
+
     , testCase "single-cubic self-loop is reported (piSegA == piSegB)" $ do
         let lp = loopFromSegments
                    [bezier3 (V2 2 3) (V2 (-1) 3) (V2 1 0)] linearClosing

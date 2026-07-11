@@ -32,6 +32,7 @@ module Geometry.TwoD.Path.Intersection
   , PathOverlap (..)
   , segmentOverlap
   , nearestParam
+  , netLength
   , pathIntersectionsO'
   , pathSelfIntersectionsO'
 
@@ -142,46 +143,10 @@ pathSelfIntersections
 pathSelfIntersections = pathSelfIntersections' eps
 
 -- | Like 'pathSelfIntersections', with an explicit tolerance.
+--   Coincident (sub-)segment overlaps and degenerate (near-zero)
+--   segments are skipped; see 'pathSelfIntersectionsO''.
 pathSelfIntersections' :: OrderedField n => n -> Path V2 n -> [PathIntersection n]
-pathSelfIntersections' e path = concatMap go (zip [0..] trailInfos)
-  where
-    trailInfos = [ (has _LocLoop t, fixTrail t) | t <- toListOf each path ]
-
-    go (ti, (loop, segs)) =
-         trailSelf ti loop segs
-      ++ [ PathIntersection ti tj si sj ta tb p
-         | (tj, (_, segs')) <- drop (ti + 1) (zip [0..] trailInfos)
-         , (si, s1)         <- zip [0..] segs
-         , (sj, s2)         <- zip [0..] segs'
-         , s1 /= s2
-         , (ta, tb, p)      <- segmentSegment e s1 s2
-         ]
-
-    trailSelf ti loop segs =
-      [ PathIntersection ti ti si si ta tb (s `atParam` ta)
-      | (si, s)     <- zip [0..] segs
-      , Just (ta, tb) <- [cubicSelfIntersection s]
-      ]
-      ++
-      [ PathIntersection ti ti si sj ta tb p
-      | (si, s1)    <- zip [0..] segs
-      , (sj, s2)    <- drop (si + 1) (zip [0..] segs)
-      , s1 /= s2
-      , (ta, tb, p) <- segmentSegment e s1 s2
-      , not (sharedEndpointTouch (length segs) loop si sj ta tb)
-      ]
-
-    -- Consecutive segments of a trail always meet in a shared
-    -- endpoint, which Bézier clipping reports as an intersection at
-    -- parameters (1,0) (or (0,1) for a loop's closing wrap-around
-    -- pair).  For a tangential contact, such as the join of a smooth
-    -- curve, clipping only locates the parameters to about sqrt eps,
-    -- so the exclusion window is sqrt eps rather than eps.
-    w = sqrt e
-    sharedEndpointTouch m loop si sj ta tb
-      | sj == si + 1                   , ta > 1 - w, tb < w     = True
-      | loop && si == 0 && sj == m - 1 , ta < w    , tb > 1 - w = True
-      | otherwise                                               = False
+pathSelfIntersections' e = fst . pathSelfIntersectionsO' e (32 * e)
 
 -- | The two parameters @(t1, t2)@, @t1 < t2@, at which a cubic segment
 --   crosses itself, if any.  In the power basis @B(t) = a t^3 + b t^2
@@ -337,6 +302,13 @@ degenerateSeg r s = case s of
     FCubic a b c d  -> all (near a) [b, c, d]
   where near a p = norm (p .-. a) < r
 
+-- | Control-polygon length of a fixed segment: an upper bound for its
+--   arc length (convex hull property), and at least the chord length.
+netLength :: Floating n => FixedSegment V2 n -> n
+netLength (FLinear a b)    = norm (b .-. a)
+netLength (FCubic a b c d) =
+  norm (b .-. a) + norm (c .-. b) + norm (d .-. c)
+
 segBoxesNear :: OrderedField n => n -> FixedSegment V2 n -> FixedSegment V2 n -> Bool
 segBoxesNear r s1 s2 = nearIn vx && nearIn vy
   where
@@ -358,25 +330,23 @@ pathSelfIntersectionsO'
   => n -> n -> Path V2 n
   -> ([PathIntersection n], [PathOverlap n])
 pathSelfIntersectionsO' e r path =
-  ( concat [ [ PathIntersection ti tj si sj ta tb p
-             | (ta, tb, p) <- is
-             , ti /= tj || not (sharedTouch ti si sj ta tb) ]
-           | (ti, tj, si, sj, Right is) <- results ]
+  ( [ PathIntersection ti tj si sj ta tb p
+    | (ti, tj, si, sj, Right is) <- results, (ta, tb, p) <- is ]
   , [ PathOverlap ti tj si sj ra rb
     | (ti, tj, si, sj, Left (ra, rb)) <- results ] )
   where
     trailInfos = [ (has _LocLoop t, fixTrail t) | t <- toListOf each path ]
 
     results = concatMap go (zip [0..] trailInfos)
-    go (ti, (_, segs)) =
+    go (ti, (loop, segs)) =
          [ (ti, ti, si, si, Right [(ta, tb, s `atParam` ta)])
          | (si, s)       <- zip [0..] segs
          , Just (ta, tb) <- [cubicSelfIntersection s]
          ]
-      ++ [ (ti, ti, si, sj, res)
-         | (si, s1) <- zip [0..] segs
-         , (sj, s2) <- drop (si + 1) (zip [0..] segs)
-         , res      <- pairResult e r s1 s2
+      ++ [ (ti, ti, si, sj, dropTouches a b s1 s2 res)
+         | (a, (si, s1)) <- zip [0..] live
+         , (b, (sj, s2)) <- drop (a + 1) (zip [0..] live)
+         , res           <- pairResult e r s1 s2
          ]
       ++ [ (ti, tj, si, sj, res)
          | (tj, (_, segs')) <- drop (ti + 1) (zip [0..] trailInfos)
@@ -384,14 +354,38 @@ pathSelfIntersectionsO' e r path =
          , (sj, s2)         <- zip [0..] segs'
          , res              <- pairResult e r s1 s2
          ]
+      where
+        -- Adjacency is decided over the non-degenerate segments only:
+        -- a zero-length closing segment sits between the last arc and
+        -- the loop start, making the (first, last) live pair the
+        -- effective wrap-around pair.
+        live  = [ (k, s) | (k, s) <- zip [0..] segs, not (degenerateSeg r s) ]
+        nLive = length live
 
-    w = sqrt e
-    sharedTouch ti si sj ta tb =
-      case trailInfos !! ti of
-        (loop, segs) ->
-          let m = length segs
-          in     (sj == si + 1                  && ta > 1 - w && tb < w)
-              || (loop && si == 0 && sj == m - 1 && ta < w && tb > 1 - w)
+        -- Consecutive segments of a trail always meet in a shared
+        -- endpoint, which Bézier clipping reports as an intersection
+        -- near parameters (1,0) (or (0,1) for a loop's wrap-around
+        -- pair).  For a tangential contact, such as the join of a
+        -- smooth curve, clipping only locates the parameters to about
+        -- sqrt eps, so the exclusion window is sqrt eps rather than
+        -- eps.  The reported parameters can even be entirely wrong
+        -- when the touching endpoints differ by an ulp (the clipper
+        -- is unreliable at zero-distance contacts), so a report whose
+        -- /point/ lies within the window of the shared endpoint is
+        -- excluded as well.
+        w = sqrt e
+        dropTouches a b s1 s2 res = case res of
+          Right is -> Right [ rec | rec <- is, not (touch rec) ]
+          o        -> o
+          where
+            scale1 = w * (1 + netLength s1 + netLength s2)
+            nextTo = b == a + 1
+            wrap   = loop && a == 0 && b == nLive - 1
+            touch (ta, tb, p) =
+                 (nextTo && (ta > 1 - w && tb < w
+                             || norm (p .-. s1 `atParam` 1) < scale1))
+              || (wrap   && (ta < w && tb > 1 - w
+                             || norm (p .-. s1 `atParam` 0) < scale1))
 
 ------------------------------------------------------------------------
 -- Trail parameters and splitting

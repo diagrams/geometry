@@ -306,6 +306,21 @@ tests =
                        @?= inside Winding bowtie p)
               [mkP2 0.5 0.15, mkP2 0.5 0.85, mkP2 (-1) 0.5]
 
+    , testCase "nested translated circles regionize to one loop" $ do
+        -- regression: a phantom self-intersection at the big circle's
+        -- closing vertex made regionize cut it and emit a spurious
+        -- extra loop, breaking intersection/union at points near it
+        let a = translate (V2 0.036539191736 (-0.9226505740068078))
+                  (circle 1.3998224421345065 <> circle 0.43462568255416795)
+                  :: Path V2 Double
+            b = translate (V2 0.0889374408119 (-0.37369479979654185))
+                  (circle 1.5399055207558767 <> circle 0.6251372748898004)
+                  :: Path V2 Double
+            p = mkP2 0.13292917774365698 (-2.1580989693805694)
+        nLoops (B.union' tol Winding a) @?= 1
+        resIn (B.intersection' tol Winding a b) p @?= False
+        resIn (B.union' tol Winding (a <> b)) p @?= True
+
       -- sliver filtering
     , testCase "near-tangent circles: tiny lens or empty, never NaN" $ do
         let a = circle 1 :: Path V2 Double

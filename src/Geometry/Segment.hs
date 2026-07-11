@@ -357,9 +357,41 @@ instance (Additive v, Fractional n) => Sectionable (Segment v n) where
           e = lerp t b c
   {-# INLINE splitAtParam #-}
 
+  -- The default section (split at t2, re-split at t1/t2) extrapolates
+  -- a sliver by a huge factor when |t1| >> |t2|, amplifying rounding
+  -- cubically.  Blossoming evaluates every control point directly on
+  -- the original segment at moderate parameters instead.
+  section (Linear x1) t1 t2      = Linear (x1 ^* (t2 - t1))
+  section (Cubic c1 c2 c3) t1 t2 =
+    Cubic (q1 ^-^ q0) (q2 ^-^ q0) (q3 ^-^ q0)
+    where
+      f  = cubicBlossom zero c1 c2 c3
+      q0 = f t1 t1 t1
+      q1 = f t1 t1 t2
+      q2 = f t1 t2 t2
+      q3 = f t2 t2 t2
+  {-# INLINE section #-}
+
   reverseDomain (Linear x1)      = Linear (negated x1)
   reverseDomain (Cubic c1 c2 c3) = Cubic (c2 ^-^ c3) (c1 ^-^ c3) (negated c3)
   {-# INLINE reverseDomain #-}
+
+-- | The blossom (polar form) of a cubic Bézier with the given control
+--   points: the unique symmetric multi-affine function @f@ with
+--   @f t t t = B(t)@.  The control points of the section of the curve
+--   on @[a, b]@ are @f a a a@, @f a a b@, @f a b b@, @f b b b@.
+cubicBlossom
+  :: (Additive f, Fractional n)
+  => f n -> f n -> f n -> f n -> n -> n -> n -> f n
+cubicBlossom p0 p1 p2 p3 u v w = z
+  where
+    x1 = lerp u p0 p1
+    x2 = lerp u p1 p2
+    x3 = lerp u p2 p3
+    y1 = lerp v x1 x2
+    y2 = lerp v x2 x3
+    z  = lerp w y1 y2
+{-# INLINE cubicBlossom #-}
 
 instance (Additive v, Num n) => Reversing (Segment v n) where
   reversing (Linear x1)      = Linear (negated x1)
@@ -1059,6 +1091,13 @@ instance (Additive v, Fractional n) => Sectionable (FixedSegment v n) where
           -- final round
           cut = lerp t b c
   {-# INLINE splitAtParam #-}
+
+  -- stable direct section by blossoming; see the 'Segment' instance
+  section (FLinear p0 p1) t1 t2 = FLinear (lerp t1 p0 p1) (lerp t2 p0 p1)
+  section (FCubic p0 p1 p2 p3) t1 t2 =
+    FCubic (f t1 t1 t1) (f t1 t1 t2) (f t1 t2 t2) (f t2 t2 t2)
+    where f = cubicBlossom p0 p1 p2 p3
+  {-# INLINE section #-}
 
   reverseDomain (FLinear p0 p1)      = FLinear p1 p0
   reverseDomain (FCubic p0 p1 p2 p3) = FCubic p3 p2 p1 p0

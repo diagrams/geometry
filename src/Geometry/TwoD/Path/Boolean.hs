@@ -459,11 +459,10 @@ selectPieces memb = mapMaybe classify
       where
         -- Golden-ratio sample parameters: irrational offsets keep the
         -- sample points away from the horizontal lines through segment
-        -- junctions of symmetric (axis-aligned) inputs, where the
-        -- crossings ray test is unreliable (a ray through an exact
-        -- Bézier apex/junction can miscount).
-        -- TODO(stage 3): make 'cubicCrossings' robust at tangent
-        -- double roots instead.
+        -- junctions of symmetric (axis-aligned) inputs.  The crossings
+        -- ray test now handles junction-aligned and tangent rays
+        -- ('cubicCrossings' counts against an infinitesimally raised
+        -- ray); the irrational parameters remain as defense in depth.
         samples  = [ pcTrail pc `atParam` u
                    | u <- [0.2360679774997897, 0.6180339887498949
                           , 0.8541019662496845] ]

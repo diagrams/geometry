@@ -636,32 +636,59 @@ cubicCrossings
   -> V2 n -- ^ c3
   -> Crossings
 cubicCrossings (P (V2 qx qy)) (P (V2 ax ay)) c1@(V2 _ c1y) c2@(V2 _ c2y) c3@(V2 _ c3y)
-  = sum $ map tTest ts'
+  = sum (zipWith3 trans states (drop 1 states) transXs)
     where
+      -- Crossings of the ray are counted against the level y = qy+,
+      -- i.e. the ray is treated as raised by an infinitesimal amount,
+      -- so it never runs exactly through a segment endpoint or a point
+      -- of tangency.  Concretely: points with y == qy count as /below/
+      -- the ray, and a crossing is a sign change of (y - qy+) along
+      -- the segment.  Adjacent segments of a trail share endpoint
+      -- values exactly ('loopCrossings' accumulates offsets), so each
+      -- junction crossing is counted by exactly one of the two
+      -- segments and tangential touches (e.g. a ray through the apex
+      -- of a circle, which is also a segment junction) count zero.
       eps = 1e-8
+      seg = Cubic c1 c2 c3
 
-      -- potential t values at which the line y=qy intersects the segment
-      ts' = filter inRange ts
-      ts = cubForm ( 3*c1y - 3*c2y + c3y)
+      below v = v <= 0                 -- y == qy counts as below qy+
+      gAt t   = ay + seg `atParam` t ^. _y - qy
+      xAt t   = ax + seg `atParam` t ^. _x
+
+      -- Roots of y(t) - qy strictly inside (0,1).  Near-boundary roots
+      -- are dropped: the endpoint states handle any sign change there
+      -- (at the endpoint's exact coordinates).  Near-duplicate roots
+      -- are merged: the sliver interval between the two reported
+      -- halves of a double root has numerically meaningless sign.
+      ts = dedupe . sort $
+           filter (\t -> t > eps && t < 1 - eps) $
+           cubForm ( 3*c1y - 3*c2y + c3y)
                    (-6*c1y + 3*c2y)
                    ( 3*c1y)
                    (ay - qy)
-      inRange t = t >= -eps && t <= 1+eps
+      dedupe (t0:t1:rest) | t1 - t0 < eps = dedupe (t0:rest)
+                          | otherwise     = t0 : dedupe (t1:rest)
+      dedupe tts = tts
 
-      -- Check if the intersection point lies to the right of the query
-      -- point. If it is return return the crossing sign depending on the
-      -- tangent at that point.
-      tTest t
-        | ty == 0      = 0
-        | ax + dx > qx = sign
-        | otherwise    = 0
-        where
-        sign
-          | theta > 0 =  1
-          | otherwise = -1
-        theta    = atan2A' ty tx ^. rad
-        V2 dx _  = Cubic c1 c2 c3 `atParam` t
-        V2 tx ty = Cubic c1 c2 c3 `tangentAtParam` t
+      -- Below-the-ray states: at the start point, on each interval
+      -- between consecutive roots (sampled at the interval midpoint,
+      -- where the sign of y - qy is reliable), and at the end point.
+      bounds = 0 : ts ++ [1]
+      states = below (ay - qy)
+             : [ below (gAt ((t0 + t1) / 2)) | (t0, t1) <- zip bounds (drop 1 bounds) ]
+            ++ [ below (ay + c3y - qy) ]
+
+      -- x positions where each state transition happens: a change
+      -- against the start (end) state happens at the start (end)
+      -- point, a change across a root at that root.
+      transXs = ax : map xAt ts ++ [ax + c3x]
+      V2 c3x _ = c3
+
+      trans wasBelow isBelow x
+        | wasBelow == isBelow = 0
+        | x <= qx             = 0  -- crossing not on the +x ray
+        | wasBelow            = 1  -- upward crossing
+        | otherwise           = -1 -- downward crossing
 {-# SPECIALISE cubicCrossings :: Point V2 Double -> Point V2 Double -> V2 Double -> V2 Double -> V2 Double -> Crossings #-}
 
 -- | The parameters at which the segment is tangent to the given

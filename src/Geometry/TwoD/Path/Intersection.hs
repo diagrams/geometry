@@ -26,6 +26,7 @@ module Geometry.TwoD.Path.Intersection
   , pathIntersections'
   , pathSelfIntersections
   , pathSelfIntersections'
+  , cubicSelfIntersection
 
     -- * Coincident (overlapping) boundaries
   , PathOverlap (..)
@@ -58,6 +59,7 @@ import           Geometry.TwoD.Types
 import           Linear.Affine
 import           Linear.Metric
 import           Linear.V2
+import           Linear.Vector
 
 ------------------------------------------------------------------------
 -- Tolerance
@@ -127,14 +129,13 @@ pathIntersections' e pa pb =
   ]
 
 -- | All self-intersections of a path: crossings between distinct
---   trails of the path, and crossings between distinct segments within
---   each trail.  For within-trail intersections only pairs with
---   @'piSegA' < 'piSegB'@ are reported, and the shared-endpoint touch
---   of consecutive segments (including a loop's closing wrap-around)
---   is excluded; see the note on the exclusion window below.
---
---   Intersections of a segment with itself (a single self-looping
---   cubic) are not reported.
+--   trails of the path, crossings between distinct segments within
+--   each trail, and self-crossings of individual cubic segments.  For
+--   within-trail intersections only pairs with @'piSegA' < 'piSegB'@
+--   (or, for a segment crossing itself, @'piParamA' < 'piParamB'@) are
+--   reported, and the shared-endpoint touch of consecutive segments
+--   (including a loop's closing wrap-around) is excluded; see the note
+--   on the exclusion window below.
 pathSelfIntersections
   :: (HasEps n, OrderedField n)
   => Path V2 n -> [PathIntersection n]
@@ -157,6 +158,11 @@ pathSelfIntersections' e path = concatMap go (zip [0..] trailInfos)
          ]
 
     trailSelf ti loop segs =
+      [ PathIntersection ti ti si si ta tb (s `atParam` ta)
+      | (si, s)     <- zip [0..] segs
+      , Just (ta, tb) <- [cubicSelfIntersection s]
+      ]
+      ++
       [ PathIntersection ti ti si sj ta tb p
       | (si, s1)    <- zip [0..] segs
       , (sj, s2)    <- drop (si + 1) (zip [0..] segs)
@@ -176,6 +182,37 @@ pathSelfIntersections' e path = concatMap go (zip [0..] trailInfos)
       | sj == si + 1                   , ta > 1 - w, tb < w     = True
       | loop && si == 0 && sj == m - 1 , ta < w    , tb > 1 - w = True
       | otherwise                                               = False
+
+-- | The two parameters @(t1, t2)@, @t1 < t2@, at which a cubic segment
+--   crosses itself, if any.  In the power basis @B(t) = a t^3 + b t^2
+--   + c t + p0@, dividing @B(t1) - B(t2) = 0@ by @(t1 - t2)@ gives the
+--   linear system @a (s^2 - q) + b s + c = 0@ in @s = t1 + t2@ and
+--   @q = t1 t2@, from which @t1@ and @t2@ are the roots of
+--   @z^2 - s z + q@.  Only strictly interior, well-separated parameter
+--   pairs are reported.  Linear segments never self-intersect.
+cubicSelfIntersection :: OrderedField n => FixedSegment V2 n -> Maybe (n, n)
+cubicSelfIntersection (FLinear _ _) = Nothing
+cubicSelfIntersection (FCubic p0 p1 p2 p3)
+  | det == 0    = Nothing   -- collinear power coefficients
+  | disc <= 0   = Nothing   -- no real (distinct) solution
+  | t1 > m && t2 < 1 - m && t2 - t1 > m = Just (t1, t2)
+  | otherwise   = Nothing
+  where
+    c1 = p1 .-. p0
+    c2 = p2 .-. p0
+    c3 = p3 .-. p0
+    V2 ax ay = 3 *^ c1 ^-^ 3 *^ c2 ^+^ c3
+    V2 bx by = (-6) *^ c1 ^+^ 3 *^ c2
+    V2 cx cy = 3 *^ c1
+    det  = ax * by - bx * ay
+    va   = (bx * cy - by * cx) / det   -- s^2 - q
+    s    = (ay * cx - ax * cy) / det   -- t1 + t2
+    q    = s * s - va                  -- t1 * t2
+    disc = s * s - 4 * q
+    r    = sqrt disc
+    t1   = (s - r) / 2
+    t2   = (s + r) / 2
+    m    = 1e-6  -- parameter margin: endpoint cusps are not crossings
 
 ------------------------------------------------------------------------
 -- Coincident (overlapping) boundaries
@@ -276,17 +313,29 @@ pathIntersectionsO' e r pa pb =
 
 -- Overlap or intersections of one segment pair; the box prefilter
 -- keeps the (relatively expensive) overlap projection off distant
--- pairs.
+-- pairs.  Degenerate (sub-radius) segments -- notably the zero-length
+-- closing segments of loops that end where they start -- are skipped
+-- entirely: they cannot hold a stable intersection and the Bézier
+-- clipper produces meaningless parameters against them.
 pairResult
   :: OrderedField n
   => n -> n -> FixedSegment V2 n -> FixedSegment V2 n
   -> [Either ((n, n), (n, n)) [(n, n, P2 n)]]
 pairResult e r s1 s2
+  | degenerateSeg r s1 || degenerateSeg r s2 = []
   | segBoxesNear r s1 s2
   , Just o <- segmentOverlap e r s1 s2
   = [Left o]
   | s1 == s2  = []   -- identical: full overlap (caught above); guard anyway
   | otherwise = [Right (segmentSegment e s1 s2)]
+
+-- Control polygon within the given radius of the start point (an
+-- upper bound for the curve, by the convex hull property).
+degenerateSeg :: OrderedField n => n -> FixedSegment V2 n -> Bool
+degenerateSeg r s = case s of
+    FLinear a b     -> all (near a) [b]
+    FCubic a b c d  -> all (near a) [b, c, d]
+  where near a p = norm (p .-. a) < r
 
 segBoxesNear :: OrderedField n => n -> FixedSegment V2 n -> FixedSegment V2 n -> Bool
 segBoxesNear r s1 s2 = nearIn vx && nearIn vy
@@ -320,7 +369,11 @@ pathSelfIntersectionsO' e r path =
 
     results = concatMap go (zip [0..] trailInfos)
     go (ti, (_, segs)) =
-         [ (ti, ti, si, sj, res)
+         [ (ti, ti, si, si, Right [(ta, tb, s `atParam` ta)])
+         | (si, s)       <- zip [0..] segs
+         , Just (ta, tb) <- [cubicSelfIntersection s]
+         ]
+      ++ [ (ti, ti, si, sj, res)
          | (si, s1) <- zip [0..] segs
          , (sj, s2) <- drop (si + 1) (zip [0..] segs)
          , res      <- pairResult e r s1 s2

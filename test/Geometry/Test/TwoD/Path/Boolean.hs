@@ -283,6 +283,29 @@ tests =
           (abs (pathLen u - pathLen a) < 1e-6)
         nLoops (B.difference Winding a b) @?= 0
 
+      -- within-loop self-intersections
+    , testCase "figure-eight (bowtie): both lobes fill, both rules" $ do
+        let pts = [ mkP2 0.5 0.15, mkP2 0.5 0.85   -- lobe interiors
+                  , mkP2 0.1 0.5, mkP2 (-1) 0.5 ]  -- outside
+        mapM_ (fig8Oracle bowtie) [(f, p) | f <- [Winding, EvenOdd], p <- pts]
+
+    , testCase "single-cubic figure-eight: both lobes fill, both rules" $ do
+        let pts = [ mkP2 0.5 0.2, mkP2 0.5 1.5, mkP2 0.5 2.2  -- lobe interiors
+                  , mkP2 3 3, mkP2 (-0.5) 0.5 ]               -- outside
+        mapM_ (fig8Oracle cubicFig8) [(f, p) | f <- [Winding, EvenOdd], p <- pts]
+
+    , testCase "figure-eight ops with itself terminate and satisfy the oracle" $ do
+        let pts = [mkP2 0.5 0.2, mkP2 0.5 1.5, mkP2 3 3]
+        mapM_ (\p -> resIn (B.union Winding (cubicFig8 <> cubicFig8)) p
+                       @?= inside Winding cubicFig8 p) pts
+        nLoops (B.difference Winding cubicFig8 cubicFig8) @?= 0
+        nLoops (B.exclusion Winding cubicFig8 cubicFig8)  @?= 0
+        mapM_ (\p -> resIn (B.intersection Winding cubicFig8 cubicFig8) p
+                       @?= inside Winding cubicFig8 p) pts
+        mapM_ (\p -> resIn (B.union Winding (bowtie <> bowtie)) p
+                       @?= inside Winding bowtie p)
+              [mkP2 0.5 0.15, mkP2 0.5 0.85, mkP2 (-1) 0.5]
+
     , testProperty "membership oracle on shared-edge rectangle pairs" $
         \(SharedOps a b ps) -> conjoin
           [ counterexample (show (name, p)) $
@@ -301,6 +324,28 @@ tests =
 
     pathLen :: Path V2 Double -> Double
     pathLen p = sum [ arcLength 1e-8 (unLoc t) | t <- toListOf each p ]
+
+    -- union of a self-intersecting path agrees with raw fill-rule
+    -- membership of the input
+    fig8Oracle :: Path V2 Double -> (FillRule, P2 Double) -> IO ()
+    fig8Oracle f8 (fill, p) =
+      resIn (B.union fill f8) p @?= inside fill f8 p
+
+-- A closed bowtie polyline crossing itself at (0.5, 0.5): lobes below
+-- y=0.5 and above y=0.5.
+bowtie :: Path V2 Double
+bowtie = toPath (wrapLoop lp `at` origin)
+  where
+    lp = loopFromSegments
+      [straight (V2 1 0), straight (V2 (-1) 1), straight (V2 1 0)]
+      linearClosing
+
+-- A figure-eight from a single self-crossing cubic (crossing at
+-- (0.5, 0.9)) closed with a linear segment.
+cubicFig8 :: Path V2 Double
+cubicFig8 = toPath (wrapLoop lp `at` mkP2 0 0)
+  where
+    lp = loopFromSegments [bezier3 (V2 2 3) (V2 (-1) 3) (V2 1 0)] linearClosing
 
 -- Two rectangles sharing (part of) a vertical edge, the second one's
 -- shared edge possibly subdivided, plus sample points clear of both

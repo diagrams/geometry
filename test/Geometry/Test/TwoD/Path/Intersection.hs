@@ -191,6 +191,45 @@ tests =
         length is @?= 2
         assertBool "both crossings are between trail 0 and trail 1"
           (all (\i -> (piTrailA i, piTrailB i) == (0, 1)) is)
+
+    , testCase "cubicSelfIntersection finds the loop of a looping cubic" $ do
+        let seg = FCubic (mkP2 0 0) (mkP2 2 3) (mkP2 (-1) 3) (mkP2 1 0)
+                    :: FixedSegment V2 Double
+        case cubicSelfIntersection seg of
+          Nothing -> assertBool "expected a self-intersection" False
+          Just (t1, t2) -> do
+            assertBool "t1 < t2, both interior"
+              (0 < t1 && t1 < t2 && t2 < 1)
+            assertBool "both parameters map to the same point"
+              ((seg `atParam` t1) .=~. (seg `atParam` t2))
+
+    , testCase "cubicSelfIntersection: no crossing on simple segments" $ do
+        let arc = head (concat (fixPath (circle 1 :: Path V2 Double)))
+        cubicSelfIntersection arc @?= Nothing
+        cubicSelfIntersection
+          (FLinear (mkP2 0 0) (mkP2 1 1) :: FixedSegment V2 Double) @?= Nothing
+        -- a closed cubic (endpoints equal) has the spurious (0,1)
+        -- solution, which must be filtered out
+        cubicSelfIntersection
+          (FCubic (mkP2 0 0) (mkP2 1 2) (mkP2 (-1) 2) (mkP2 0 0)
+             :: FixedSegment V2 Double) @?= Nothing
+
+    , testProperty "cubicSelfIntersection parameters map to one point" $
+        \(TestPath a) ->
+          let segs = concat (fixPath a)
+          in  and [ (s `atParam` t1) .=~. (s `atParam` t2)
+                  | s <- segs, Just (t1, t2) <- [cubicSelfIntersection s] ]
+
+    , testCase "single-cubic self-loop is reported (piSegA == piSegB)" $ do
+        let lp = loopFromSegments
+                   [bezier3 (V2 2 3) (V2 (-1) 3) (V2 1 0)] linearClosing
+            p  = toPath (wrapLoop lp `at` mkP2 0 0) :: Path V2 Double
+            is = pathSelfIntersections p
+        length is @?= 1
+        let [i] = is
+        (piSegA i, piSegB i) @?= (0, 0)
+        assertBool "params interior and ordered"
+          (0 < piParamA i && piParamA i < piParamB i && piParamB i < 1)
     ]
 
 -- | A value in [0,1].

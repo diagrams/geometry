@@ -28,8 +28,8 @@
 -- boundaries, so e.g. @union a a@, @difference a a@ and unions of
 -- shapes sharing an edge behave as expected.
 --
--- Current limitation (to be lifted in a later stage): individual
--- loops must not intersect themselves.
+-- Loops may also intersect themselves: they are decomposed into
+-- simple sub-loops at their self-intersection points first.
 --
 -----------------------------------------------------------------------------
 
@@ -241,7 +241,8 @@ regionize tol fill loops0
   | null trails = []
   | otherwise   = stitch (selectPieces tagged)
   where
-    trails = [ mapLoc wrapLoop l | l <- loops0
+    trails = concatMap (decomposeSelf tol)
+             [ mapLoc wrapLoop l | l <- loops0
              , numSegments (unLoc l) > (0 :: Int) ]
     signs  = map (signum . loopSignedArea) trails
 
@@ -253,7 +254,8 @@ regionize tol fill loops0
              , segToTrailParam (trails !! piTrailB i) (piSegB i) (piParamB i)
              , piPoint i)
            | i <- is, piTrailA i /= piTrailB i ]
-           -- within-loop self-intersections are ignored (stage 3)
+           -- residual within-loop records ('decomposeSelf' leftovers,
+           -- i.e. splits it deemed too degenerate to make) are ignored
         ++ concat [ overlapEndRecords trails trails o
                   | o <- ovs, poTrailA o /= poTrailB o ]
 
@@ -422,8 +424,18 @@ splitSoup
   -> [Located (Trail V2 n)]
   -> [(Int, Int, n, n, P2 n)]   -- (loop i, loop j, global params, point)
   -> [PieceC n]
-splitSoup tol trails recs = concat (zipWith perLoop [0 ..] trails)
+splitSoup tol trails recs =
+    filter (not . sliver) (concat (zipWith perLoop [0 ..] trails))
   where
+    -- drop sliver pieces contained in a single vertex's snap ball
+    -- (e.g. a zero-length closing segment cut off at a pinch vertex):
+    -- classification samples on them are meaningless, and since both
+    -- ends are the same vertex they carry no connectivity
+    sliver pc = pcStart pc == pcEnd pc
+             && sum (map netLength (fixTrail (pcTrail pc))) < snapRadius tol
+    netLength (FLinear a b)    = norm (b .-. a)
+    netLength (FCubic a b c d) =
+      norm (b .-. a) + norm (c .-. b) + norm (d .-. c)
     nR   = length recs
     pts  = map (\(_, _, _, _, p) -> p) recs
 
@@ -489,6 +501,57 @@ splitSoup tol trails recs = concat (zipWith perLoop [0 ..] trails)
 lineOf :: Num n => Located (Trail V2 n) -> Line V2 n
 lineOf = withTrail id cutLoop . unLoc
 
+-- Decompose a self-intersecting loop into sub-loops by cutting the
+-- walk at points it visits twice: the pieces between (and around) the
+-- two visits each close up into a loop.  Total winding -- and hence
+-- fill-rule membership -- is exactly invariant under this
+-- decomposition, and the resulting sub-loops are ordinary members of
+-- the loop soup (a figure-eight becomes its two lobes, touching at
+-- the crossing).  Sub-loops are decomposed recursively, with a depth
+-- cap as a defence against tolerance-level split points recurring.
+decomposeSelf
+  :: (OrderedField n, Real n)
+  => n -> Located (Trail V2 n) -> [Located (Trail V2 n)]
+decomposeSelf tol = go (64 :: Int)
+  where
+    go d t
+      | d <= 0    = [t]
+      | otherwise = case usable t of
+          []            -> [t]
+          ((u, v) : _)  -> concatMap (go (d - 1)) (cut t u v)
+
+    -- cut the loop at the double point visited at global params u < v
+    cut t u v
+      | u > pEps && v < 1 - pEps = case splitTrailAt t [u, v] of
+          [p0, p1, p2] ->
+            [ wrapLoop (glueLine (lineOf p1)) `at` loc p1
+            , wrapLoop (glueLine (lineOf p2 <> lineOf p0)) `at` loc p2 ]
+          _ -> [t]
+      | otherwise = case splitTrailAt t [if u > pEps then u else v] of
+          -- the loop starts (and ends) at the double point
+          [p0, p1] ->
+            [ wrapLoop (glueLine (lineOf p0)) `at` loc p0
+            , wrapLoop (glueLine (lineOf p1)) `at` loc p1 ]
+          _ -> [t]
+      where pEps = paramEps t
+
+    -- self-intersections of the single loop, as global param pairs
+    -- u < v with both sub-loop arcs (v - u and its complement)
+    -- non-degenerate
+    usable t = sortBy (comparing fst)
+      [ (u, v)
+      | r <- fst (pathSelfIntersectionsO' tol (snapRadius tol)
+                    (Path (Seq.singleton t)))
+      , let u0 = segToTrailParam t (piSegA r) (piParamA r)
+            v0 = segToTrailParam t (piSegB r) (piParamB r)
+            u  = min u0 v0
+            v  = max u0 v0
+      , v - u > pEps, v - u < 1 - pEps
+      ]
+      where pEps = paramEps t
+
+    paramEps t = 32 * tol / fromIntegral (max 1 (numSegments (unLoc t)))
+
 joinTrails :: (OrderedField n)
            => Located (Trail V2 n) -> Located (Trail V2 n) -> Located (Trail V2 n)
 joinTrails a b = wrapLine (lineOf a <> lineOf b) `at` loc a
@@ -537,6 +600,9 @@ coincidePieces tol p q =
     us = [0.25, 0.5, 0.75]
     idsOk = (pcStart q, pcEnd q) == (pcStart p, pcEnd p)
          || (pcStart q, pcEnd q) == (pcEnd p, pcStart p)
+         -- closed pieces (uncut loops) carry fresh, unrelated vertex
+         -- ids; the geometric check alone decides
+         || (pcStart p == pcEnd p && pcStart q == pcEnd q)
     distTo t pt = snd (nearestOnPiece tol t pt)
 
 -- Nearest point on a piece: (global trail parameter, distance).

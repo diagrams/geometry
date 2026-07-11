@@ -895,8 +895,12 @@ withTrail lineR loopR = \case
 --   glueLine . cutLoop === id
 --   @
 cutLoop :: (Additive v, Num n) => Loop v n -> Line v n
-cutLoop (Loop Empty _) = Empty
+cutLoop (Loop Empty LinearClosing) = Empty
 cutLoop (Loop line c)  = line |> closingSegment (offset line) c
+-- Note the empty-line case only short-circuits for a linear closing
+-- (which would cut to a zero-length segment): a cubic closing carries
+-- real geometry (e.g. 'glueLine' of a single-segment line) and is cut
+-- to that cubic.
 {-# INLINE cutLoop #-}
 
 -- | 'cutTrail' is a variant of 'cutLoop' for 'Trail', which performs

@@ -147,6 +147,13 @@ tests =
           let ps' = nub . sort . filter (\x -> x > 0 && x < 1) $ ps
           in  length (splitTrailAt t ps) == length ps' + 1
 
+    , testProperty "splitTrailAt cuts at the atParam positions" $
+        \(TestTrail t) (Params ps) ->
+          let ps'    = nub . sort . filter (\x -> x > 0 && x < 1) $ ps
+              pieces = splitTrailAt t ps
+          in  and (zipWith (\k p -> atEnd (pieces !! k) .=~. (t `atParam` p))
+                           [0 ..] ps')
+
     , testProperty "splitTrailAt offsets sum to the trail offset" $
         \(TestTrail t) (Params ps) ->
           let pieces = splitTrailAt t ps

@@ -119,6 +119,7 @@ test-suite tests
   -- src-internal modules are deliberately compiled into the test suite
   -- (they are not exposed by the library and depend only on base).
   other-modules:    Geometry.Test.Trail
+                    Geometry.Test.TwoD.Path.Boolean
                     Geometry.Test.TwoD.Path.DD
                     Geometry.Test.TwoD.Path.Intersection
                     Geometry.Test.TwoD.Segment
@@ -128,6 +129,7 @@ test-suite tests
   build-depends:
     base,
     geometry,
+    lens,
     linear,
     containers,
     tasty >= 0.10,

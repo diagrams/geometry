@@ -23,7 +23,9 @@ module Geometry.TwoD.Path.Intersection
     -- * Path intersections
   , PathIntersection (..)
   , pathIntersections
+  , pathIntersections'
   , pathSelfIntersections
+  , pathSelfIntersections'
 
     -- * Trail parameters
   , segToTrailParam
@@ -37,6 +39,7 @@ import           Data.List             (nub, sort)
 import           Control.Lens          (has, toListOf, each)
 
 import           Geometry.Located
+import           Geometry.Parametric   (atEnd, splitAtParam)
 import           Geometry.Path
 import           Geometry.Segment
 import           Geometry.Space
@@ -97,7 +100,7 @@ pathIntersections
   => Path V2 n -> Path V2 n -> [PathIntersection n]
 pathIntersections = pathIntersections' eps
 
--- Worker for 'pathIntersections' taking an explicit tolerance.
+-- | Like 'pathIntersections', with an explicit tolerance.
 pathIntersections'
   :: OrderedField n
   => n -> Path V2 n -> Path V2 n -> [PathIntersection n]
@@ -125,7 +128,7 @@ pathSelfIntersections
   => Path V2 n -> [PathIntersection n]
 pathSelfIntersections = pathSelfIntersections' eps
 
--- Worker for 'pathSelfIntersections' taking an explicit tolerance.
+-- | Like 'pathSelfIntersections', with an explicit tolerance.
 pathSelfIntersections' :: OrderedField n => n -> Path V2 n -> [PathIntersection n]
 pathSelfIntersections' e path = concatMap go (zip [0..] trailInfos)
   where
@@ -178,6 +181,12 @@ segToTrailParam t i u = (fromIntegral i + u) / fromIntegral (numSegments (unLoc 
 --   returning the pieces in order.  Loops are cut open at their start
 --   point, so the pieces of a loop begin and end at its start.
 --
+--   Cuts are made at the exact 'atParam' positions: piece @k@ ends at
+--   @t \`atParam\` p_k@ under the trail's uniform-by-segment
+--   parameterisation.  (Note that 'Geometry.Segment.splitAtParams'
+--   rescales parameters linearly across the remainder, which is exact
+--   for single segments but /not/ for multi-segment trails.)
+--
 --   Consecutive pieces share their endpoint values exactly: the end
 --   point of piece @k@ and the start point of piece @k+1@ are the same
 --   floating-point value, so the pieces can be stitched back together
@@ -185,4 +194,44 @@ segToTrailParam t i u = (fromIntegral i + u) / fromIntegral (numSegments (unLoc 
 splitTrailAt
   :: (OrderedField n, Real n)
   => Located (Trail V2 n) -> [n] -> [Located (Trail V2 n)]
-splitTrailAt t = unsafeSplitAtParams t . nub . sort . filter (\x -> x > 0 && x < 1)
+splitTrailAt t ps0 = assemble (loc t) [] chunkStream
+  where
+    ps   = nub . sort . filter (\x -> x > 0 && x < 1) $ ps0
+    segs = toListOf segments (withTrail id cutLoop (unLoc t))
+    n    = length segs
+
+    -- (segment index, local parameter) of a global trail parameter
+    locOf p = (i, x - fromIntegral i)
+      where
+        x = p * fromIntegral n
+        i = min (n - 1) (fromInteger (floor (toRational x)))
+
+    -- a parameter with u == 0 cuts exactly at the boundary before
+    -- segment j
+    boundary  = [ j | p <- ps, let (j, u) = locOf p, u == 0 ]
+    cutsFor i = [ u | p <- ps, let (j, u) = locOf p, j == i, u > 0 ]
+
+    -- split one segment at ascending local parameters; the linear
+    -- rescale is exact for a single polynomial segment
+    splitSeg = go 0
+      where
+        go _  s []       = [s]
+        go u0 s (u:rest) = s1 : go u s2 rest
+          where (s1, s2) = s `splitAtParam` ((u - u0) / (1 - u0))
+
+    -- every segment part, tagged with whether a cut follows it
+    chunkStream = concat (zipWith segChunks [0 ..] segs)
+    segChunks j seg =
+      [ (s, True) | s <- init parts ]
+        ++ [ (last parts, (j + 1) `elem` boundary) ]
+      where parts = splitSeg seg (cutsFor j)
+
+    -- reassemble pieces, threading the running position so that
+    -- consecutive pieces share their endpoint values exactly
+    assemble pos acc ((s, cut) : rest)
+      | cut       = piece : assemble (atEnd piece) [] rest
+      | otherwise = assemble pos (s : acc) rest
+      where piece = fromSegs pos (reverse (s : acc))
+    assemble pos acc [] = [fromSegs pos (reverse acc)]
+
+    fromSegs pos ss = wrapLine (lineFromSegments ss) `at` pos

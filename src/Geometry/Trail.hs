@@ -537,10 +537,30 @@ instance Num n => DomainBounds (Line v n)
 instance (Metric v, OrderedField n, Real n) => Sectionable (Line v n) where
   splitAtParam l p = fst $ lineSplitAtParam' l p
 
-  section x p1 p2 | p2 == 0   = reverseDomain . fst $ splitAtParam x p1
-                  | p1 <= p2  = let ((a, _), rescale) = lineSplitAtParam' x p2
-                                in  snd $ splitAtParam a (rescale p1)
-                  | otherwise = reverseDomain $ section x p2 p1
+  -- The section is assembled directly from sections of the original
+  -- segments: a partial first segment, full middle segments, and a
+  -- partial last segment.  (Splitting at p2 and re-splitting the left
+  -- part at a rescaled p1 -- the previous implementation -- computes
+  -- the same pieces, but when p2 cuts off a sliver and p1 lies far
+  -- away the rescaled parameter is huge and re-splitting the sliver
+  -- amplifies rounding cubically.)
+  section x@(Line t _) p1 p2
+    | p1 > p2    = reverseDomain $ section x p2 p1
+    | nSegs == 0 = mempty
+    | i == j     = lineFromSeq (Seq.singleton (section (ix i) a b))
+    | otherwise  = lineFromSeq $
+           (section (ix i) a 1 Seq.<| Seq.take (j - i - 1) (Seq.drop (i + 1) t))
+        Seq.|> section (ix j) 0 b
+    where
+      nSegs    = Seq.length t
+      ix k     = Seq.index t k
+      (i, a)   = lineSplitParam nSegs p1
+      (j0, b0) = lineSplitParam nSegs p2
+      -- a cut exactly on a later segment's start boundary makes the
+      -- last piece the full previous segment, matching splitAtParam's
+      -- piece structure
+      (j, b) | b0 == 0 && j0 > i = (j0 - 1, 1)
+             | otherwise         = (j0, b0)
 
   reverseDomain = reversing
 
@@ -895,8 +915,12 @@ withTrail lineR loopR = \case
 --   glueLine . cutLoop === id
 --   @
 cutLoop :: (Additive v, Num n) => Loop v n -> Line v n
-cutLoop (Loop Empty _) = Empty
+cutLoop (Loop Empty LinearClosing) = Empty
 cutLoop (Loop line c)  = line |> closingSegment (offset line) c
+-- Note the empty-line case only short-circuits for a linear closing
+-- (which would cut to a zero-length segment): a cubic closing carries
+-- real geometry (e.g. 'glueLine' of a single-segment line) and is cut
+-- to that cubic.
 {-# INLINE cutLoop #-}
 
 -- | 'cutTrail' is a variant of 'cutLoop' for 'Trail', which performs

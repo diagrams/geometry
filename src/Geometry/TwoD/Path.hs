@@ -30,6 +30,7 @@ module Geometry.TwoD.Path
     Crossings (..)
   , isInsideWinding
   , isInsideEvenOdd
+  , FillRule (..)
 
     -- * Intersections
 
@@ -39,6 +40,8 @@ module Geometry.TwoD.Path
   ) where
 
 import           Control.Lens          hiding (at, transform)
+import           Data.Default.Class
+import           Data.Typeable
 import           Geometry.Located      (Located)
 import           Geometry.Path
 import           Geometry.Segment
@@ -46,6 +49,31 @@ import           Geometry.Space
 import           Geometry.Trail
 import           Geometry.TwoD.Segment
 import           Geometry.TwoD.Types
+
+------------------------------------------------------------
+--  Fill rules  --------------------------------------------
+------------------------------------------------------------
+
+-- | Enumeration of algorithms or \"rules\" for determining which
+--   points lie in the interior of a (possibly self-intersecting)
+--   path.
+data FillRule
+  = Winding  -- ^ Interior points are those with a nonzero
+             --   /winding/ /number/.  See
+             --   <http://en.wikipedia.org/wiki/Nonzero-rule>.
+  | EvenOdd  -- ^ Interior points are those where a ray
+             --   extended infinitely in a particular direction crosses
+             --   the path an odd number of times. See
+             --   <http://en.wikipedia.org/wiki/Even-odd_rule>.
+    deriving (Show, Typeable, Eq, Ord)
+
+-- | Last semigroup: @_ <> b = b@.
+instance Semigroup FillRule where
+  _ <> b = b
+
+-- | 'Winding'.
+instance Default FillRule where
+  def = Winding
 
 ------------------------------------------------------------
 --  Intersections  -----------------------------------------
